@@ -22,6 +22,8 @@ def build_dataset(tabular: pd.DataFrame, labels: pd.DataFrame, forecast: pd.Data
     """tabular: build_tabular_features 결과, labels: code/base_date/is_crash/min_return,
     forecast: forecast_feature (한 model_name만). forecast가 있으면 그 날짜만 남긴다."""
     df = tabular.merge(labels[["code", "base_date", "is_crash", "min_return"]], on=["code", "base_date"], how="inner")
+    if "tradable" in df:
+        df = df[df["tradable"]]  # 거래정지일은 그날 사고팔 수가 없어서 뺌
     if forecast is not None:
         f = forecast[["code", "base_date"] + PRICE_FEATURES]
         df = df.merge(f, on=["code", "base_date"], how="inner")
@@ -33,6 +35,8 @@ def prediction_frame(tabular: pd.DataFrame, forecast: pd.DataFrame | None, date)
     """운영용: 특정 날짜의 피처 행 (라벨 없음)."""
     d = pd.Timestamp(date)
     df = tabular[tabular["base_date"] == d]
+    if "tradable" in df:
+        df = df[df["tradable"]]
     if forecast is not None:
         df = df.merge(forecast[forecast["base_date"] == d][["code", "base_date"] + PRICE_FEATURES], on=["code", "base_date"], how="left")
     return df.reset_index(drop=True)

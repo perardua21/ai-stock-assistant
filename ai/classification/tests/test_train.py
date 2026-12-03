@@ -46,3 +46,17 @@ def test_experiments_run(use_lgbm):
     assert table.loc["chronos[fake]", "auc"] > 0.6  # 정답과 상관된 피처라 AUC가 높아야 함
     if use_lgbm:
         assert best["forecast_model"] == "fake"
+
+
+def test_universe_and_halt_filter():
+    from ai.classification.dataset import build_dataset
+    from ai.common.data import is_common_stock
+
+    assert is_common_stock("005930") and is_common_stock("0030R0")
+    assert not is_common_stock("005935") and not is_common_stock("33637L")
+
+    panel, idx = make_market(n_days=120, codes=("A0",))
+    panel.loc[panel.index[100], "volume"] = 0  # 거래정지일
+    tab = build_tabular_features(panel, idx)
+    ds = build_dataset(tab, build_labels_panel(panel))
+    assert panel.loc[panel.index[100], "trade_date"] not in set(ds["base_date"])

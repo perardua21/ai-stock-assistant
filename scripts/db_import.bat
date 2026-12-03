@@ -23,7 +23,13 @@ if /i not "%ANSWER%"=="Y" goto :cancel
 echo.
 echo db.dump 내용을 DB에 넣는 중...
 docker cp db.dump %CONTAINER%:/tmp/db.dump || goto :fail
-docker exec %CONTAINER% pg_restore -U %DB_USER% -d %DB_NAME% --clean --if-exists --no-owner /tmp/db.dump || goto :fail
+rem drop all tables first (pg_restore --clean fails when local-only tables reference stock_master)
+docker exec -e PGOPTIONS=--client-min-messages=warning %CONTAINER% psql -q -U %DB_USER% -d %DB_NAME% -v ON_ERROR_STOP=1 -c "DO $$ DECLARE r record; BEGIN FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP EXECUTE 'DROP TABLE IF EXISTS public.' || quote_ident(r.tablename) || ' CASCADE'; END LOOP; END $$;" || goto :fail
+docker exec %CONTAINER% pg_restore -U %DB_USER% -d %DB_NAME% --no-owner /tmp/db.dump || goto :fail
+rem re-apply migrations for tables missing from the dump (safe to run again)
+for %%f in (db\migrations\*.sql) do (
+    docker exec -i -e PGOPTIONS=--client-min-messages=warning %CONTAINER% psql -q -U %DB_USER% -d %DB_NAME% -v ON_ERROR_STOP=1 < "%%f" || goto :fail
+)
 docker exec %CONTAINER% rm -f /tmp/db.dump >nul
 
 echo.

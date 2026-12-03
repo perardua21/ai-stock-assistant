@@ -99,7 +99,7 @@ def main():
     since = (pd.Timestamp.today() - pd.Timedelta(days=args.days)).date()
     dec = read_sql(
         "SELECT id, code, run_date, judgment, agent_probability, model_probability, reasons "
-        "FROM agent_decision WHERE run_date >= :s", {"s": since})
+        "FROM agent_decision WHERE run_date >= :s AND position(':' in prompt_version) = 0", {"s": since})
     scored = score_frame(dec, load_labels())
     if len(scored) < args.min_cases:
         print(f"채점된 판단 {len(scored)}건 < {args.min_cases}건. 더 쌓인 뒤에 실행하세요.")

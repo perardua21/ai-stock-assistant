@@ -8,7 +8,7 @@ from ai.features.tabular import TABULAR_FEATURES, build_tabular_features
 def test_columns_and_ret5():
     panel, idx = make_market()
     f = build_tabular_features(panel, idx)
-    assert list(f.columns) == ["code", "base_date"] + TABULAR_FEATURES
+    assert list(f.columns) == ["code", "base_date"] + TABULAR_FEATURES + ["tradable"]
     a = panel[panel.code == "A"].reset_index(drop=True)
     fa = f[f.code == "A"].reset_index(drop=True)
     assert np.isclose(fa.loc[100, "ret_5"], a.loc[100, "close"] / a.loc[95, "close"] - 1)

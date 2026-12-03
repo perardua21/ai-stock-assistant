@@ -79,8 +79,9 @@ def build_tabular_features(panel: pd.DataFrame, index_df: pd.DataFrame) -> pd.Da
     df = panel.sort_values(["code", "trade_date"]).merge(idx, on="trade_date", how="left")
     cols = ["close", "high", "low", "volume", "trading_value", "market_cap", "foreign_net_buy", "inst_net_buy", "mkt_r"]
     feats = df.groupby("code", group_keys=False, sort=False)[cols].apply(_per_stock)
-    df = pd.concat([df[["code", "trade_date", "mkt_ret_5", "mkt_ret_20", "mkt_vol_20"]], feats], axis=1)
+    df = pd.concat([df[["code", "trade_date", "volume", "mkt_ret_5", "mkt_ret_20", "mkt_vol_20"]], feats], axis=1)
+    df["tradable"] = df["volume"] > 0  # 거래정지일(거래량 0)은 학습/추천에서 뺄 때 씀. 피처는 아님
     df["rel_ret_20"] = df["ret_20"] - df["mkt_ret_20"]
     df = df.rename(columns={"trade_date": "base_date"})
     df[TABULAR_FEATURES] = df[TABULAR_FEATURES].replace([np.inf, -np.inf], np.nan)
-    return df[["code", "base_date"] + TABULAR_FEATURES]
+    return df[["code", "base_date"] + TABULAR_FEATURES + ["tradable"]]

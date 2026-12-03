@@ -10,7 +10,7 @@ import pytest
 
 
 @pytest.fixture
-def fake_pykrx(monkeypatch):
+def fake_pykrx(monkeypatch, tmp_path):
     calls = {"cap": [], "flow": []}
 
     def ohlcv(start, end, code, adjusted=True):
@@ -37,6 +37,8 @@ def fake_pykrx(monkeypatch):
     monkeypatch.setitem(sys.modules, "pykrx", types.SimpleNamespace(stock=stock))
     sys.modules.pop("ai.ingestion.pykrx_market", None)
     import ai.ingestion.pykrx_market as m
+    monkeypatch.setattr(m.time, "sleep", lambda s: None)  # 재시도 대기 생략
+    monkeypatch.chdir(tmp_path)  # 실패 구간 로그(logs/)가 레포에 안 생기게
     yield m, calls
     sys.modules.pop("ai.ingestion.pykrx_market", None)
 

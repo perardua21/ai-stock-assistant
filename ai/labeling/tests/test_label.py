@@ -37,3 +37,15 @@ def test_panel_keeps_codes_separate():
     lab = build_labels_panel(pd.concat([a, b]))
     assert not lab[lab.code == "A"]["is_crash"].any()
     assert lab[lab.code == "B"]["is_crash"].iloc[0]
+
+
+def test_market_relative_label():
+    # 종목 -12%, 같은 기간 시장 -8% → 절대 기준은 급락, 시장 대비(-4%p)는 아님
+    dates = pd.bdate_range("2025-01-01", periods=8)
+    panel = pd.DataFrame({"code": "A", "trade_date": dates, "close": [100, 95, 88, 90, 92, 93, 94, 95]})
+    idx = pd.DataFrame({"trade_date": dates, "close": [1000, 960, 920, 930, 940, 950, 960, 970]})
+    abs_lab = build_labels_panel(panel)
+    mkt_lab = build_labels_panel(panel, index_df=idx)
+    assert abs_lab["label_type"].iloc[0] == "abs" and bool(abs_lab["is_crash"].iloc[0])
+    assert mkt_lab["label_type"].iloc[0] == "mkt" and not bool(mkt_lab["is_crash"].iloc[0])
+    assert np.isclose(mkt_lab["min_return"].iloc[0], -0.12 + 0.08)

@@ -47,3 +47,6 @@ chronos-2-finetuned/
 *.parquet
 ai/harness/skills/proposed/*
 !ai/harness/skills/proposed/.gitkeep
+
+# 수집 실패 로그
+logs/

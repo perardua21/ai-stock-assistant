@@ -4,7 +4,8 @@
 correct: judgment가 high면 급락 예측, 나머지는 급락 아님으로 보고 비교
 brier: (agent_probability - 실제)^2. model_brier랑 비교하면 에이전트가 도움이 됐는지 보임
 
-    python -m ai.harness.scoring
+    python -m ai.harness.scoring            # 채점
+    python -m ai.harness.scoring --report   # 방식별(signal/search/full) 비교표
 """
 from __future__ import annotations
 
@@ -44,13 +45,19 @@ def summarize(scored: pd.DataFrame) -> dict:
     }
 
 
+def summarize_by_variant(scored: pd.DataFrame) -> pd.DataFrame:
+    """prompt_version(system@1, system@1:search, system@1:signal)별로 묶어서 비교. 에이전트 Ablation 결과표"""
+    rows = {pv: summarize(g) for pv, g in scored.groupby("prompt_version")}
+    return pd.DataFrame(rows).T
+
+
 def run() -> dict:
     from ai.common.data import load_labels
     from ai.common.db import read_sql, upsert_rows
 
     pending = read_sql(
         """
-        SELECT d.id, d.code, d.run_date, d.judgment, d.agent_probability, d.model_probability
+        SELECT d.id, d.code, d.run_date, d.judgment, d.agent_probability, d.model_probability, d.prompt_version
         FROM agent_decision d LEFT JOIN agent_score s ON s.decision_id = d.id
         WHERE s.decision_id IS NULL
         """
@@ -68,5 +75,22 @@ def run() -> dict:
     return stats
 
 
+def report() -> pd.DataFrame:
+    """지금까지 채점된 판단 전체를 방식(variant)별로 비교"""
+    from ai.common.data import load_labels
+    from ai.common.db import read_sql
+
+    dec = read_sql("SELECT d.id, d.code, d.run_date, d.judgment, d.agent_probability, d.model_probability, d.prompt_version "
+                   "FROM agent_decision d JOIN agent_score s ON s.decision_id = d.id")
+    if dec.empty:
+        print("채점된 판단 없음")
+        return pd.DataFrame()
+    table = summarize_by_variant(score_frame(dec, load_labels()))
+    print(table.round(4).to_string())
+    return table
+
+
 if __name__ == "__main__":
-    run()
+    import sys
+
+    report() if "--report" in sys.argv else run()

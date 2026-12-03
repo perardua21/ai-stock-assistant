@@ -19,12 +19,23 @@ from ai.harness.tools import Toolbox, specs
 STOCK_TOOLS = ["get_crash_signal", "get_price_summary", "search_news", "search_disclosures", "recall_memory"]
 PORTFOLIO_TOOLS = ["optimize_portfolio"]
 
+# 에이전트 Ablation (PPT 검증 계획 3번): 분류기 결과만 / + 뉴스·공시 검색 / + 스킬·메모리
+# 값: (종목 검토에 쓰는 툴, 스킬 이름 목록. None이면 스킬 전부)
+VARIANTS = {
+    "signal": (["get_crash_signal", "get_price_summary"], []),
+    "search": (["get_crash_signal", "get_price_summary", "search_news", "search_disclosures"], []),
+    "full": (STOCK_TOOLS, None),
+}
+
 
 class HarnessAgent:
-    def __init__(self, llm: LLM, toolbox: Toolbox, context: HarnessContext | None = None, max_steps: int = 8):
+    def __init__(self, llm: LLM, toolbox: Toolbox, context: HarnessContext | None = None, max_steps: int = 8,
+                 variant: str = "full"):
         self.llm = llm
         self.tools = toolbox
-        self.ctx = context or build_context()
+        self.variant = variant
+        self.stock_tools, skill_names = VARIANTS[variant]
+        self.ctx = context or build_context(skill_names, variant=None if variant == "full" else variant)
         self.max_steps = max_steps
 
     def _loop(self, user_msg: str, tool_names: list[str]) -> tuple[str | None, list[dict]]:
@@ -52,9 +63,10 @@ class HarnessAgent:
         user = (
             f"기준일 {snap.run_date.date()} 종목 {code} {snap.names.get(code, '')}의 5거래일 급락 위험을 검토해라.\n"
             f"분류기 급락 확률 {signal['crash_probability']} (시장 평균 {signal['base_rate']}).\n"
-            "스킬 절차대로 툴을 써서 확인한 뒤 최종 JSON만 출력해라."
+            + ("스킬 절차대로 툴을 써서 확인한 뒤 최종 JSON만 출력해라." if self.variant == "full"
+               else "쓸 수 있는 툴로 확인한 뒤 최종 JSON만 출력해라.")
         )
-        text, log = self._loop(user, STOCK_TOOLS)
+        text, log = self._loop(user, self.stock_tools)
         decision = validate_decision(parse_json(text), signal["crash_probability"], snap.base_rate or 0.02)
         decision.update({
             "code": code,

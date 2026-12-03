@@ -24,14 +24,15 @@ def step(msg: str):
 
 
 def run(date: str, skip_ingest=False, ingest_days=10, top_k=10, n_candidates=60, use_llm=True,
-        chronos_model_id="amazon/chronos-2"):
+        chronos_model_id="amazon/chronos-2", agent_variant="full"):
+    """agent_variant: full / search / signal / all (all은 같은 종목을 세 방식으로 다 돌려서 비교용으로 저장)"""
     from ai.classification import predict
-    from ai.common.data import load_forecast_features, load_price_panel, load_stock_names
+    from ai.common.data import load_forecast_features, load_index, load_price_panel, load_stock_names
     from ai.common.db import execute, upsert_rows
     from ai.forecasting import run_forecast
     from ai.harness import scoring
     from ai.harness.tools import MarketSnapshot
-    from ai.labeling.build_crash_label import build_labels_panel
+    from ai.labeling.build_crash_label import build_labels_panel, save_labels
     from ai.optimization.portfolio import PortfolioParams, params_dict, recommend
 
     d = pd.Timestamp(date)
@@ -44,10 +45,9 @@ def run(date: str, skip_ingest=False, ingest_days=10, top_k=10, n_candidates=60,
 
     step("2. 라벨 갱신")
     recent = load_price_panel(start=(d - pd.Timedelta(days=40)).date().isoformat(), end=d.date().isoformat())
-    labels = build_labels_panel(recent)
-    if len(labels):
-        labels["base_date"] = pd.to_datetime(labels["base_date"]).dt.date
-        print(f"label_crash {upsert_rows('label_crash', labels.to_dict(orient='records'), ['code', 'base_date', 'horizon_days'])}행")
+    recent_idx = load_index(start=(d - pd.Timedelta(days=40)).date().isoformat(), end=d.date().isoformat())
+    n = save_labels(build_labels_panel(recent)) + save_labels(build_labels_panel(recent, index_df=recent_idx))
+    print(f"label_crash {n}행 (abs + mkt)")
 
     step("3. 지난 판단 채점")
     scoring.run()
@@ -109,15 +109,22 @@ def run(date: str, skip_ingest=False, ingest_days=10, top_k=10, n_candidates=60,
             memory_fn=lambda code, n: recall(code, n, before=d),
             portfolio_fn=portfolio_fn,
         )
-        agent = HarnessAgent(OpenAILLM(), tb)
+        llm = OpenAILLM()
+        variants = ["signal", "search", "full"] if agent_variant == "all" else [agent_variant]
+        main_variant = "full" if agent_variant == "all" else agent_variant
+        agents = {v: HarnessAgent(llm, tb, variant=v) for v in variants}
+        agent = agents[main_variant]
         prelim = pd.DataFrame(portfolio_fn({}))
         targets = list(dict.fromkeys(list(scored["code"].head(top_k)) + list(prelim["code"].head(top_k))))
         for code in targets:
-            dec = agent.review_stock(code)
-            save_decision(dec)
-            adjusted[code] = dec["agent_probability"]
-            decisions.append(dec)
-            print(f"  {code} {snap.names.get(code, ''):<12} model {dec['model_probability']:.3f} → agent {dec['agent_probability']:.3f} [{dec['judgment']}]")
+            for v, ag in agents.items():
+                dec = ag.review_stock(code)
+                save_decision(dec)
+                print(f"  [{v}] {code} {snap.names.get(code, ''):<12} model {dec['model_probability']:.3f} "
+                      f"→ agent {dec['agent_probability']:.3f} [{dec['judgment']}]")
+                if v == main_variant:  # 포트폴리오에는 기본 방식 판단만 반영
+                    adjusted[code] = dec["agent_probability"]
+                    decisions.append(dec)
         step("7. 포트폴리오 (에이전트 검토)")
         port = agent.review_portfolio(decisions)
     else:
@@ -144,6 +151,10 @@ def run(date: str, skip_ingest=False, ingest_days=10, top_k=10, n_candidates=60,
     }
     path = REPORT_DIR / f"{d.date()}.json"
     path.write_text(json.dumps(report, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    upsert_rows("daily_report", [{
+        "run_date": d.date(), "model_version": meta["version"], "summary": port.get("summary") or "",
+        "warnings": port.get("warnings") or [], "report": json.loads(json.dumps(report, default=str)),
+    }], ["run_date"])
     print(f"\n리포트: {path}")
     return report
 
@@ -156,9 +167,11 @@ def main():
     ap.add_argument("--top-k", type=int, default=10, help="에이전트가 검토할 위험 상위·추천 상위 종목 수")
     ap.add_argument("--no-llm", action="store_true", help="에이전트 없이 분류기+최적화만")
     ap.add_argument("--chronos-model-id", default="amazon/chronos-2", help="추가 학습한 모델이면 그 폴더 경로")
+    ap.add_argument("--agent-variant", default="full", choices=["full", "search", "signal", "all"],
+                    help="에이전트 비교: signal(분류기 결과만) / search(+뉴스·공시) / full(+스킬·메모리) / all(셋 다)")
     args = ap.parse_args()
     run(args.date, args.skip_ingest, args.ingest_days, args.top_k, use_llm=not args.no_llm,
-        chronos_model_id=args.chronos_model_id)
+        chronos_model_id=args.chronos_model_id, agent_variant=args.agent_variant)
 
 
 if __name__ == "__main__":

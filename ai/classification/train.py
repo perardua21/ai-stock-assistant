@@ -8,10 +8,14 @@
     vol_rule                20일 변동성 큰 순서 (학습 없음)
     logistic(tabular)       정형 피처 로지스틱 회귀
     lgbm(tabular)           정형 피처 LightGBM
+    lgbm_weighted(tabular)  급락에 가중치를 준 LightGBM (불균형 처리 비교용)
     chronos[m]              Chronos p_crash 그대로 (학습 없음)
     lgbm(tabular+price)[m]  정형 + Chronos 가격 피처 LightGBM
 
-결과표는 models/experiments.csv, 모델은 models/crash_lgbm.txt / .json
+    python -m ai.classification.train --label mkt     # 시장 대비 급락 기준으로 비교 (모델 저장 안 함)
+
+결과표는 models/experiments.csv (mkt는 experiments_mkt.csv), 모델은 models/crash_lgbm.txt / .json
+LightGBM 중 PR-AUC가 가장 높은 것을 저장 (Chronos 피처가 도움이 안 되면 정형 피처만 쓴 모델)
 """
 from __future__ import annotations
 
@@ -64,14 +68,32 @@ def fit_lgbm(train_df: pd.DataFrame, features: list[str], params: dict | None = 
     return lgb.train(p, full, max(booster.best_iteration, 50))
 
 
+class Clip:
+    """학습 데이터 1%/99% 분위수로 자름. 주가 피처는 꼬리가 길어서 로지스틱 회귀가 극단값에 끌려감"""
+
+    def fit(self, X, y=None):
+        X = np.asarray(X, dtype=float)
+        self.lo_, self.hi_ = np.nanpercentile(X, 1, axis=0), np.nanpercentile(X, 99, axis=0)
+        return self
+
+    def transform(self, X):
+        return np.clip(np.asarray(X, dtype=float), self.lo_, self.hi_)
+
+    def get_params(self, deep=True):
+        return {}
+
+    def set_params(self, **params):
+        return self
+
+
 def fit_logistic(train_df: pd.DataFrame, features: list[str]):
     from sklearn.impute import SimpleImputer
     from sklearn.linear_model import LogisticRegression
     from sklearn.pipeline import make_pipeline
     from sklearn.preprocessing import StandardScaler
 
-    model = make_pipeline(SimpleImputer(strategy="median"), StandardScaler(), LogisticRegression(max_iter=2000, C=0.5))
-    return model.fit(train_df[features], train_df["is_crash"])
+    model = make_pipeline(Clip(), SimpleImputer(strategy="median"), StandardScaler(), LogisticRegression(max_iter=2000, C=0.5))
+    return model.fit(train_df[features].to_numpy(dtype=float), train_df["is_crash"])
 
 
 def run_experiments(tabular: pd.DataFrame, labels: pd.DataFrame, forecasts: dict[str, pd.DataFrame],
@@ -97,7 +119,7 @@ def run_experiments(tabular: pd.DataFrame, labels: pd.DataFrame, forecasts: dict
 
     tab = FEATURE_SETS["tabular"]
     logit = fit_logistic(base_tr, tab)
-    scores["logistic(tabular)"] = logit.predict_proba(eval_df[tab])[:, 1]
+    scores["logistic(tabular)"] = logit.predict_proba(eval_df[tab].to_numpy(dtype=float))[:, 1]
     results["logistic(tabular)"] = evaluate(scores, "logistic(tabular)", k)
 
     tab_model = None
@@ -105,6 +127,13 @@ def run_experiments(tabular: pd.DataFrame, labels: pd.DataFrame, forecasts: dict
         tab_model = fit_lgbm(base_tr, tab)
         scores["lgbm(tabular)"] = tab_model.predict(eval_df[tab])
         results["lgbm(tabular)"] = evaluate(scores, "lgbm(tabular)", k)
+        # 불균형 처리 비교: 급락(양성)에 가중치를 줘서 학습. 확률이 실제보다 크게 나와서 최종 모델 후보에서는 뺌
+        pos = float(base_tr["is_crash"].mean())
+        bal = fit_lgbm(base_tr, tab, {"scale_pos_weight": (1 - pos) / max(pos, 1e-6)})
+        scores["lgbm_weighted(tabular)"] = bal.predict(eval_df[tab])
+        results["lgbm_weighted(tabular)"] = evaluate(scores, "lgbm_weighted(tabular)", k)
+        # Chronos 피처를 넣어도 PR-AUC가 안 오르면 정형 피처 모델을 최종으로 씀
+        best = {"booster": tab_model, "features": tab, "forecast_model": None, "metrics": results["lgbm(tabular)"]}
 
     for name, f in forecasts.items():
         ds = build_dataset(tabular, labels, f)
@@ -119,11 +148,9 @@ def run_experiments(tabular: pd.DataFrame, labels: pd.DataFrame, forecasts: dict
             key = f"lgbm(tabular+price)[{name}]"
             scores[key] = m.predict(te[feats])
             results[key] = evaluate(scores, key, k)
-            if best is None or results[key]["pr_auc"] > best["metrics"]["pr_auc"]:
+            if results[key]["pr_auc"] > best["metrics"]["pr_auc"]:
                 best = {"booster": m, "features": feats, "forecast_model": name, "metrics": results[key]}
 
-    if use_lgbm and best is None:  # Chronos 피처가 없으면 정형 피처 모델이 최종
-        best = {"booster": tab_model, "features": tab, "forecast_model": None, "metrics": results["lgbm(tabular)"]}
     return results_table(results), best
 
 
@@ -152,13 +179,15 @@ def main():
                     help="비교할 forecast_feature.model_name (여러 번 지정 가능)")
     ap.add_argument("--train-end", default=TRAIN_END_DATE)
     ap.add_argument("--k", type=int, default=20)
+    ap.add_argument("--label", default="abs", choices=["abs", "mkt"], help="급락 기준: abs(-10%%) / mkt(시장 대비 -10%%p)")
     ap.add_argument("--refit-all", action="store_true",
                     help="평가가 끝난 뒤 test 구간까지 포함한 전체 데이터로 최종 모델을 다시 학습 (운영용)")
     args = ap.parse_args()
 
     panel, index_df = load_price_panel(), load_index()
     tabular = build_tabular_features(panel, index_df)
-    labels = load_labels()
+    labels = load_labels(label_type=args.label)
+    print(f"급락 기준: {args.label}")
     names = args.forecast or ["chronos-2", "chronos-2+cov"]
     forecasts = {n: load_forecast_features(n) for n in names}
     forecasts = {n: f for n, f in forecasts.items() if len(f)}
@@ -168,7 +197,11 @@ def main():
     table, best = run_experiments(tabular, labels, forecasts, args.train_end, args.k)
     print(table.to_string())
     MODEL_DIR.mkdir(exist_ok=True)
-    table.to_csv(MODEL_DIR / "experiments.csv", encoding="utf-8-sig")
+    suffix = "" if args.label == "abs" else f"_{args.label}"
+    table.to_csv(MODEL_DIR / f"experiments{suffix}.csv", encoding="utf-8-sig")
+    if args.label != "abs":
+        print("mkt 기준은 비교용이라 운영 모델(crash_lgbm.txt)은 저장 안 함")
+        return
     if best and best.get("booster") is not None:
         if args.refit_all:
             ds = build_dataset(tabular, labels, forecasts.get(best["forecast_model"]))

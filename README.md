@@ -14,7 +14,7 @@ KOSPI 전 종목의 단기 급락 위험(5거래일 안에 종가 -10%)을 예�
 ## 폴더
 
 ```
-db/migrations/        0001 원본, 0002 분류 결과, 0003 라벨, 0004 Chronos·하네스
+db/migrations/        0001 원본, 0002 분류 결과, 0003 라벨, 0004 Chronos·하네스, 0005 라벨 품질 플래그
 ai/common/            DB 연결, DB→pandas 로더, 테스트용 가짜 데이터
 ai/ingestion/         pykrx(가격·수급·지수), OpenDART, 네이버 뉴스, 한투 API
 ai/labeling/          급락 라벨
@@ -26,7 +26,8 @@ ai/optimization/      포트폴리오 최적화
 ai/harness/           에이전트, 툴, 프롬프트, 스킬, 메모리, 채점, 스킬 개선
 ai/pipeline/          매일 실행, 환경 점검
 scripts/              종목 목록, DB export/import/migrate
-backend/ frontend/    아직 비어 있음
+backend/              FastAPI (결과 조회 API)
+frontend/             React 화면 (Vite)
 ```
 
 ## 설치 (Windows, repo 루트)
@@ -94,7 +95,11 @@ python -m ai.forecasting.run_forecast --start 2023-06-01 --end 2026-10-31 --stri
 python -m ai.classification.train
 ```
 
-결과표는 `models/experiments.csv`, PR-AUC가 제일 좋은 LightGBM(정형+가격)이 `models/crash_lgbm.txt`로 저장된다.
+결과표는 `models/experiments.csv`에 저장되고, LightGBM 중 PR-AUC가 제일 좋은 모델이 `models/crash_lgbm.txt`로 저장된다.
+Chronos 피처가 도움이 안 되면 정형 피처만 쓴 모델이 저장된다. 지금까지 결과는 `docs/experiments.md`.
+
+학습 대상은 보통주만 쓰고(우선주 제외), 거래정지일과 `label_quality_flags`에 있는 라벨은 뺀다.
+플래그를 확인해 보고 정상이면 `review_status`를 `keep`으로 바꾸면 다시 들어간다.
 운영에 쓸 때는 `--refit-all`로 test 기간까지 넣어서 다시 학습한다.
 
 4) 매일 실행
@@ -114,6 +119,48 @@ python -m ai.harness.evolve --apply 1
 ```
 
 첫 줄이 `ai\harness\skills\proposed\`에 개선안을 만들고, 읽어 보고 괜찮으면 두 번째 줄로 적용한다.
+
+6) 급락 기준 비교 (절대 -10% vs 시장 대비 -10%p)
+
+```bat
+python -m ai.labeling.build_crash_label
+python -m ai.classification.train --label mkt
+```
+
+`build_crash_label`이 두 기준(abs, mkt) 라벨을 다 만든다. `--label mkt` 결과는 `models/experiments_mkt.csv`에 저장되고
+운영 모델은 바뀌지 않는다.
+
+7) 에이전트 비교 (분류기 결과만 / + 뉴스·공시 / + 스킬·메모리)
+
+```bat
+python -m ai.pipeline.run_daily --date 2026-11-20 --agent-variant all
+python -m ai.harness.scoring --report
+```
+
+`all`이면 같은 종목을 세 방식으로 다 검토해서 저장하고(LLM 호출이 3배), 5거래일 뒤 채점되면 `--report`로 방식별 비교표가 나온다.
+포트폴리오에는 full 방식 판단만 반영된다.
+
+## 화면 (FastAPI + React)
+
+API 서버 (repo 루트, .venv 켠 상태)
+
+```bat
+pip install -r backend\requirements.txt
+uvicorn backend.app.main:app --reload --port 8000
+```
+
+화면 (다른 cmd 창, Node.js 필요)
+
+```bat
+cd frontend
+npm install
+npm run dev
+```
+
+브라우저에서 http://localhost:5173 을 열면 된다. 화면은 세 개: 오늘의 위험·추천(종목 누르면 근거), 모델 비교, 에이전트 채점.
+`npm run build` 하면 `frontend/dist`가 생기고, 그 뒤로는 uvicorn 하나만 켜도 http://localhost:8000 에서 화면이 같이 뜬다.
+
+매일 자동 실행은 나중에 서버에 배포할 때 cron으로 `run_daily`를 거는 걸로 함.
 
 ## 데이터 주고받기
 

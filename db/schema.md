@@ -38,3 +38,20 @@ migration은 `db/migrations/`에 번호 순서로 쌓는다. 처음 `docker comp
 | `agent_score` | 5거래일 뒤 채점 (실제 급락 여부, 정답 여부, brier) | `ai/harness/scoring.py` |
 | `skill_revision` | 스킬 개선안 (proposed / applied / rejected) | `ai/harness/evolve.py` |
 | `portfolio_result` | 날짜별 추천 비중 | `ai/pipeline/run_daily.py` |
+
+## 0005 라벨 품질 플래그
+
+| 테이블 | 설명 |
+| --- | --- |
+| `label_quality_flags` | 가격이 하루 40% 넘게 튀는 등 믿기 어려운 라벨. `review_status`가 `keep`이 아니면 학습·평가에서 뺌 |
+
+## 0006 급락 기준 종류
+
+`label_crash`에 `label_type` 추가. abs(절대 -10%), mkt(같은 기간 KOSPI보다 10%p 이상 더 하락).
+유니크 키가 (code, base_date, horizon_days, label_type)로 바뀜.
+
+## 0007 일일 리포트
+
+| 테이블 | 설명 |
+| --- | --- |
+| `daily_report` | 날짜별 포트폴리오 추천 사유, 주의할 점, 리포트 전체(json). 화면에서 읽음 |

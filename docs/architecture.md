@@ -22,7 +22,7 @@
 | 단계 | 코드 | 저장 |
 | --- | --- | --- |
 | 수집 | `ai/ingestion/pykrx_market.py` | `price_daily`, `index_daily` |
-| 라벨 | `ai/labeling/build_crash_label.py` | `label_crash` |
+| 라벨 (abs, mkt 두 기준) | `ai/labeling/build_crash_label.py` | `label_crash` |
 | 정형 피처 | `ai/features/tabular.py` | 저장 안 함 (그때 계산) |
 | Chronos-2 | `ai/forecasting/` windows, chronos_runner, price_features, run_forecast | `forecast_feature` |
 | 분류기 | `ai/classification/train.py`, `predict.py` | `models/crash_lgbm.*`, `classification_result` |
@@ -30,7 +30,8 @@
 | 하네스 | `ai/harness/` agent, tools, guards, memory | `agent_decision` |
 | 포트폴리오 | `ai/optimization/portfolio.py` | `portfolio_result` |
 | 채점, 개선 | `ai/harness/scoring.py`, `evolve.py` | `agent_score`, `skill_revision` |
-| 매일 실행 | `ai/pipeline/run_daily.py` | `data/reports/날짜.json` |
+| 매일 실행 | `ai/pipeline/run_daily.py` | `daily_report`, `data/reports/날짜.json` |
+| 화면 | `backend/app/main.py` (FastAPI), `frontend/` (React) | 읽기만 함 |
 
 ## 미래 정보가 섞이지 않게 한 것
 
@@ -57,4 +58,11 @@
 - `guards.py` JSON 검사, 확률 조정 ±0.3 제한, judgment와 확률이 안 맞으면 고침
 - 판단마다 prompt_version, skill_version을 저장해서 버전별로 성능 비교 가능
 
-지금은 Python으로 직접 구현했고 pi, opencode 같은 프레임워크로 옮기는 건 다음에 검토.
+하네스는 pi, opencode 같은 에이전트 하네스의 구성(시스템 프롬프트, 툴, 스킬, 메모리)을 그대로 따라서 Python으로 직접 구현했다.
+데이터·모델 코드와 같은 언어라 툴에서 DB와 분류기 결과를 바로 쓸 수 있다.
+
+에이전트 비교용으로 방식 세 개가 있다 (`agent.py`의 VARIANTS, `run_daily --agent-variant`).
+
+- signal: 분류기 결과와 가격 요약만
+- search: + 뉴스·공시 검색
+- full: + 스킬·메모리 (기본)

@@ -94,3 +94,21 @@ def test_scoring_and_cases():
     assert stats["missed"] == 1 and stats["false_alarm"] == 0
     cases = collect_cases(s)
     assert cases[0]["type"] == "missed" and cases[0]["code"] == "B"
+
+
+def test_variants_limit_tools_and_skills():
+    from ai.harness.agent import VARIANTS
+
+    final = json.dumps({"judgment": "low", "agent_probability": 0.08, "reasons": ["r"]})
+    llm = FakeLLM([
+        {"content": None, "tool_calls": [{"id": "1", "name": "search_news", "arguments": {"query": "x"}}]},
+        {"content": final, "tool_calls": []},
+    ])
+    ag = HarnessAgent(llm, Toolbox(_snapshot(), news_fn=_news), variant="signal")
+    dec = ag.review_stock("000001")
+    assert dec["prompt_version"] == "system@1:signal" and dec["skill_version"] == "none"
+    assert "# 스킬" not in llm.calls[0][0]["content"]
+    assert dec["evidence"] == []  # signal 방식에서는 뉴스 검색이 막혀야 함
+    full = HarnessAgent(FakeLLM([]), Toolbox(_snapshot()), variant="full")
+    assert full.ctx.prompt_version == "system@1" and "cr1" in full.ctx.skill_version
+    assert set(VARIANTS) == {"signal", "search", "full"}

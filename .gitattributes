@@ -1,1 +1,9 @@
 *.bat text eol=crlf
+
+# 바이너리 파일은 줄바꿈 변환 안 함
+*.pdf binary
+*.png binary
+*.jpg binary
+*.pptx binary
+*.docx binary
+*.dump binary
