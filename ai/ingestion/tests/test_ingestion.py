@@ -145,7 +145,7 @@ def test_opendart_bad_key_message(monkeypatch, tmp_path):
     from ai.ingestion import opendart_filing as od
 
     class Resp:
-        content = b'{"status":"010","message":"\ub4f1\ub85d\ub418\uc9c0 \uc54a\uc740 \ud0a4"}'
+        content = '{"status":"010","message":"등록되지 않은 키"}'.encode("utf-8")
         text = content.decode()
 
         def raise_for_status(self):
