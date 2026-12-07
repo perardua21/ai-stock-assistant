@@ -14,6 +14,11 @@ from ai.forecasting.windows import Window
 
 
 def _default_device() -> str:
+    import os
+    forced = os.environ.get('CHRONOS_DEVICE')
+    if forced:
+        return forced
+
     import torch
 
     if torch.cuda.is_available():
