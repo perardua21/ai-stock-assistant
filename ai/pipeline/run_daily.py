@@ -1,7 +1,8 @@
 """
-매일 장 마감 후 돌리는 전체 파이프라인
+매일 돌리는 전체 파이프라인. 전날 장 마감 데이터로 다음 거래일을 예측함
 
-    python -m ai.pipeline.run_daily --date 2026-11-20
+    python -m ai.pipeline.run_daily                       (06시에 돌리면 어제 종가 기준 → 오늘 예측)
+    python -m ai.pipeline.run_daily --date 2026-12-07     (12월 7일 종가 기준 → 12월 8일 예측)
     python -m ai.pipeline.run_daily --date 2026-11-20 --skip-ingest --no-llm
 
 1 수집, 2 라벨 갱신, 3 지난 판단 채점, 4 Chronos-2, 5 분류기,
@@ -11,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 
 import pandas as pd
 
@@ -23,7 +25,7 @@ def step(msg: str):
     print(f"\n=== {msg}")
 
 
-def run(date: str, skip_ingest=False, ingest_days=10, top_k=10, n_candidates=60, use_llm=True,
+def run(date: str | None = None, skip_ingest=False, ingest_days=10, top_k=10, n_candidates=60, use_llm=True,
         chronos_model_id="amazon/chronos-2", agent_variant="full"):
     """agent_variant: full / search / signal / all (all은 같은 종목을 세 방식으로 다 돌려서 비교용으로 저장)"""
     from ai.classification import predict
@@ -33,9 +35,12 @@ def run(date: str, skip_ingest=False, ingest_days=10, top_k=10, n_candidates=60,
     from ai.harness import scoring
     from ai.harness.tools import MarketSnapshot
     from ai.labeling.build_crash_label import build_labels_panel, save_labels
+    from ai.common.trading_days import default_base_date, label, next_trading_day
     from ai.optimization.portfolio import PortfolioParams, params_dict, recommend
 
-    d = pd.Timestamp(date)
+    d = pd.Timestamp(date or default_base_date())
+    target = next_trading_day(d)
+    print(f"{label(d)} 장 마감 기준 → {label(target)} 예측")
     if not skip_ingest:
         step("1. 수집")
         from ai.ingestion import pykrx_market
@@ -99,12 +104,13 @@ def run(date: str, skip_ingest=False, ingest_days=10, top_k=10, n_candidates=60,
         from ai.harness.llm import OpenAILLM
         from ai.harness.memory import recall, save_decision
         from ai.harness.tools import Toolbox
-        from ai.ingestion.naver_news import fetch_news
         from ai.ingestion.opendart_filing import fetch_disclosures
+        from ai.ingestion.web_news import NewsCache
 
+        news = NewsCache(d.date(), snap.names) if os.environ.get("NEWS_PROVIDER", "openai") != "off" else None
         tb = Toolbox(
             snapshot=snap,
-            news_fn=lambda q, n: fetch_news(q, display=min(n, 100)),
+            news_fn=news.get if news else None,
             disclosure_fn=fetch_disclosures,
             memory_fn=lambda code, n: recall(code, n, before=d),
             portfolio_fn=portfolio_fn,
@@ -125,6 +131,10 @@ def run(date: str, skip_ingest=False, ingest_days=10, top_k=10, n_candidates=60,
                 if v == main_variant:  # 포트폴리오에는 기본 방식 판단만 반영
                     adjusted[code] = dec["agent_probability"]
                     decisions.append(dec)
+        if news:  # signal 방식만 돌려서 검색을 안 한 종목도 화면에 뉴스 등급이 나오게
+            for code in targets:
+                news.get(code)
+            print(f"  뉴스 검색 {len(news.cache)}종목")
         step("7. 포트폴리오 (에이전트 검토)")
         port = agent.review_portfolio(decisions)
     else:
@@ -144,6 +154,7 @@ def run(date: str, skip_ingest=False, ingest_days=10, top_k=10, n_candidates=60,
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
     report = {
         "run_date": str(d.date()),
+        "target_date": str(target),
         "model_version": meta["version"],
         "top_risk": scored.head(20)[["code", "crash_probability"]].assign(name=lambda x: x["code"].map(snap.names)).to_dict(orient="records"),
         "decisions": [{k: v for k, v in x.items() if k != "evidence"} for x in decisions],
@@ -161,7 +172,7 @@ def run(date: str, skip_ingest=False, ingest_days=10, top_k=10, n_candidates=60,
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--date", required=True, help="기준일 YYYY-MM-DD (장 마감 후)")
+    ap.add_argument("--date", help="기준일 YYYY-MM-DD (이날 종가로 다음 거래일 예측). 비우면 18시 전엔 어제, 후엔 오늘")
     ap.add_argument("--skip-ingest", action="store_true")
     ap.add_argument("--ingest-days", type=int, default=10)
     ap.add_argument("--top-k", type=int, default=10, help="에이전트가 검토할 위험 상위·추천 상위 종목 수")

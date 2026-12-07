@@ -62,7 +62,7 @@ def _round(v):
 @dataclass
 class Toolbox:
     snapshot: MarketSnapshot
-    news_fn: Callable[[str, int], list[dict]] | None = None             # (query, limit) → 기사 목록
+    news_fn: Callable[[str, int], list[dict]] | None = None             # (code, limit) → 기사 + 상/중/하
     disclosure_fn: Callable[[str, str, str], list[dict]] | None = None  # (code, start, end) → 공시 목록
     memory_fn: Callable[[str, int], list[dict]] | None = None           # (code, limit) → 과거 판단
     portfolio_fn: Callable[[dict], list[dict]] | None = None            # (params) → 추천 비중
@@ -91,20 +91,17 @@ class Toolbox:
                 "foreign_flow_5", "foreign_flow_20", "inst_flow_5", "foreign_sell_streak", "rel_ret_20", "mkt_ret_5"]
         return {"code": code, **{k: _round(r.get(k)) for k in keys}} if r else {"code": code, "error": "데이터 없음"}
 
-    def search_news(self, query: str, limit: int = 10) -> dict:
+    def search_news(self, code: str, limit: int = 8) -> dict:
         if self.news_fn is None:
             return {"items": [], "note": "뉴스 검색 사용 안 함"}
-        end = dt.datetime.combine(self.as_of.date(), dt.time(23, 59), KST)
-        items = []
-        for n in self.news_fn(query, max(limit * 2, 20)):
-            pub = n.get("published_at")
-            if pub is not None and pub > end:
-                continue  # 기준일 이후 기사 차단
-            items.append({"title": n.get("title"), "summary": (n.get("description") or "")[:200],
-                          "published_at": str(pub) if pub else None, "link": n.get("link")})
-            if len(items) >= limit:
-                break
-        return {"query": query, "items": items}
+        end = self.as_of.date().isoformat()
+        items = [n for n in self.news_fn(code, limit) if not n.get("published") or n["published"] <= end]
+        levels = [n.get("risk") for n in items]
+        risk = next((lv for lv in ("상", "중", "하") if lv in levels), None)
+        return {"code": code, "name": self.snapshot.names.get(code, ""), "news_risk": risk,
+                "count": {lv: levels.count(lv) for lv in ("상", "중", "하")},
+                "items": [{k: n.get(k) for k in ("title", "source", "published", "risk", "reason", "summary", "cited")}
+                          for n in items]}
 
     def search_disclosures(self, code: str, days: int = 30) -> dict:
         if self.disclosure_fn is None:
@@ -150,8 +147,8 @@ _CODE = {"code": {"type": "string", "description": "6자리 종목코드"}}
 TOOL_SPECS = [
     _spec("get_crash_signal", "급락 분류기 확률, SHAP 상위 피처, Chronos 예측 분포 요약", _CODE, ["code"]),
     _spec("get_price_summary", "최근 수익률·변동성·거래량·수급 지표", _CODE, ["code"]),
-    _spec("search_news", "네이버 뉴스 검색 (기준일까지의 최신 기사)",
-          {"query": {"type": "string"}, "limit": {"type": "integer", "default": 10}}, ["query"]),
+    _spec("search_news", "웹에서 이 종목 최근 뉴스를 찾아 기사마다 급락 위험 상/중/하를 매긴 결과 (기준일까지)",
+          {**_CODE, "limit": {"type": "integer", "default": 8}}, ["code"]),
     _spec("search_disclosures", "OpenDART 공시 목록과 위험 태그 (기준일 이전 days일)",
           {**_CODE, "days": {"type": "integer", "default": 30}}, ["code"]),
     _spec("recall_memory", "이 종목에 대한 과거 판단과 채점 결과", {**_CODE, "limit": {"type": "integer", "default": 5}}, ["code"]),

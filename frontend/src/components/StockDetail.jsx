@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
-import { FEATURE_LABELS, JUDGMENT, VARIANT_LABELS, pct, won } from "../format.js";
+import { FEATURE_LABELS, JUDGMENT, NEWS, VARIANT_LABELS, dayLabel, pct, won } from "../format.js";
 import LineChart from "./LineChart.jsx";
 
 export default function StockDetail({ code, date, onClose }) {
@@ -36,13 +36,15 @@ export default function StockDetail({ code, date, onClose }) {
             <h2>
               {d.name} <span className="muted">{d.code}</span>
             </h2>
-            <p className="hint">기준일 {d.date}</p>
+            <p className="hint">
+              {dayLabel(d.target_date)} 예측 · {dayLabel(d.date)} 장 마감 기준
+            </p>
 
             <h3>최근 종가</h3>
             <LineChart points={d.prices.map((p) => [p.trade_date, p.close])} format={won} />
 
             <h3>급락 확률 추이</h3>
-            <LineChart points={d.probability_history.map((p) => [p.run_date, p.crash_probability])} format={(v) => pct(v)} color="#d9485f" />
+            <LineChart points={d.probability_history.map((p) => [p.run_date, p.crash_probability])} format={(v) => pct(v)} color="#f04452" />
 
             <h3>분류기 근거 (SHAP 상위 피처)</h3>
             {d.shap.length === 0 && <div className="muted">이 날짜 SHAP 결과 없음</div>}
@@ -88,6 +90,28 @@ export default function StockDetail({ code, date, onClose }) {
                 </table>
               </>
             )}
+
+            <h3>최근 뉴스 (악재 정도 상·중·하)</h3>
+            {d.news.length === 0 && <div className="muted">검색한 뉴스 없음 (에이전트가 검토한 종목만 검색)</div>}
+            {d.news.map((n, i) => (
+              <div key={i} className="news">
+                <div className="row">
+                  <span className={NEWS[n.risk_level]}>{n.risk_level}</span>
+                  {n.url?.startsWith("http") ? (
+                    <a href={n.url} target="_blank" rel="noreferrer">
+                      {n.title}
+                    </a>
+                  ) : (
+                    <b>{n.title}</b>
+                  )}
+                </div>
+                <div className="muted tiny">
+                  {[n.source, n.published].filter(Boolean).join(" · ")}
+                  {!n.cited && " · 출처 확인 안 됨"}
+                </div>
+                {n.reason && <p>{n.reason}</p>}
+              </div>
+            ))}
 
             <h3>에이전트 판단</h3>
             {today.length === 0 && <div className="muted">이 날짜에 에이전트가 검토하지 않은 종목</div>}

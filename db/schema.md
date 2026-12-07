@@ -11,7 +11,7 @@ migration은 `db/migrations/`에 번호 순서로 쌓는다. 처음 `docker comp
 | `price_daily` | 수정주가 일봉 · 수급 | `code`, `trade_date`, OHLCV, `trading_value`·`market_cap`(0004), `foreign_net_buy`, `inst_net_buy` |
 | `financial_statement` | 재무제표 (현재 미사용) | |
 | `disclosure` | 공시 목록 | `code`, `rcept_no`, `report_name`, `submitted_at` |
-| `news_raw` | 에이전트가 읽은 뉴스 | `code`, `title`, `description`, `link`, `published_at` |
+| `news_raw` | 네이버 뉴스 (지금은 안 씀) | `code`, `title`, `description`, `link`, `published_at` |
 
 ## 0002 분류기 결과
 
@@ -55,3 +55,5 @@ migration은 `db/migrations/`에 번호 순서로 쌓는다. 처음 `docker comp
 | 테이블 | 설명 |
 | --- | --- |
 | `daily_report` | 날짜별 포트폴리오 추천 사유, 주의할 점, 리포트 전체(json). 화면에서 읽음 |
+| `news_signal` | 에이전트가 웹 검색으로 찾은 종목 뉴스와 기사별 악재 정도(상/중/하). `cited`는 검색 출처 링크에 실제로 있던 기사인지 |
+| `stock_theme` | 종목별 테마 태그 (반도체, 2차전지 …). source: krx(지수 구성종목) / openai / manual(사람이 고친 것). 포트폴리오 상담에서 씀 |

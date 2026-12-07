@@ -2,8 +2,8 @@
 실제로 돌리기 전 환경 점검
 
     python -m ai.pipeline.check_setup                       # 패키지, .env, DB
-    python -m ai.pipeline.check_setup --api                 # KRX, OpenDART, 네이버까지
-    python -m ai.pipeline.check_setup --api --llm --chronos # OpenAI, Chronos-2까지
+    python -m ai.pipeline.check_setup --api                 # KRX, OpenDART까지
+    python -m ai.pipeline.check_setup --api --llm --chronos # OpenAI(에이전트, 뉴스 검색), Chronos-2까지
 """
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ def pkg(name):
 def env_keys():
     from ai.common.db import ROOT  # .env 로드
 
-    need = ["DATABASE_URL", "KRX_ID", "KRX_PW", "OPENDART_API_KEY", "NAVER_CLIENT_ID", "NAVER_CLIENT_SECRET", "OPENAI_API_KEY"]
+    need = ["DATABASE_URL", "KRX_ID", "KRX_PW", "OPENDART_API_KEY", "OPENAI_API_KEY"]
     missing = [k for k in need if not os.environ.get(k)]
     if not (ROOT / ".env").exists():
         raise RuntimeError(".env 파일이 없음 (copy .env.example .env)")
@@ -95,11 +95,15 @@ def dart():
     return f"삼성전자 corp_code {cc}, 최근 60일 공시 {len(rows)}건"
 
 
-def naver():
-    from ai.ingestion.naver_news import fetch_news
+def news():
+    import datetime as dt
 
-    rows = fetch_news("삼성전자", display=5)
-    return f"{len(rows)}건, 최신: {rows[0]['title'][:30] if rows else '-'}"
+    from ai.ingestion.web_news import news_risk, search_stock_news
+
+    rows = search_stock_news("005930", "삼성전자", dt.date.today(), limit=3)
+    if not rows:
+        return "검색은 됐지만 기사 0건"
+    return f"{len(rows)}건, 위험 {news_risk(rows)}, 첫 기사: {rows[0]['title'][:30]}"
 
 
 def llm():
@@ -127,8 +131,8 @@ def chronos():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--api", action="store_true", help="KRX·OpenDART·네이버 실제 호출")
-    ap.add_argument("--llm", action="store_true", help="OpenAI 호출 (요금 조금 나옴)")
+    ap.add_argument("--api", action="store_true", help="KRX·OpenDART 실제 호출")
+    ap.add_argument("--llm", action="store_true", help="OpenAI 에이전트·뉴스 검색 호출 (요금 조금 나옴)")
     ap.add_argument("--chronos", action="store_true", help="Chronos-2 모델 받아서 예측 한 번")
     args = ap.parse_args()
 
@@ -143,10 +147,13 @@ def main():
     if args.api:
         check("KRX (pykrx)", krx)
         check("OpenDART", dart)
-        check("네이버 뉴스", naver)
     else:
-        skip("KRX·OpenDART·네이버", "--api 로 확인")
-    check("OpenAI", llm) if args.llm else skip("OpenAI", "--llm 으로 확인")
+        skip("KRX·OpenDART", "--api 로 확인")
+    if args.llm:
+        check("OpenAI 에이전트", llm)
+        check("OpenAI 뉴스 검색", news)
+    else:
+        skip("OpenAI", "--llm 으로 확인")
     check("Chronos-2", chronos) if args.chronos else skip("Chronos-2", "--chronos 로 확인")
 
     print()

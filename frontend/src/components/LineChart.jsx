@@ -1,5 +1,5 @@
 // 라이브러리 없이 SVG로 그리는 간단한 선 그래프. points = [[날짜, 값], ...]
-export default function LineChart({ points, format = (v) => v, color = "#2f5bd3", height = 140 }) {
+export default function LineChart({ points, format = (v) => v, color = "#3182f6", height = 140 }) {
   const data = points.filter((p) => p[1] != null);
   if (data.length < 2) return <div className="muted">데이터 부족</div>;
 
@@ -18,6 +18,13 @@ export default function LineChart({ points, format = (v) => v, color = "#2f5bd3"
   return (
     <div className="chart">
       <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img">
+        <defs>
+          <linearGradient id={`g${color.slice(1)}`} x1="0" x2="0" y1="0" y2="1">
+            <stop offset="0" stopColor={color} stopOpacity="0.28" />
+            <stop offset="1" stopColor={color} stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        <path d={`${path} L${x(data.length - 1).toFixed(1)},${H - pad.b} L${pad.l},${H - pad.b} Z`} fill={`url(#g${color.slice(1)})`} />
         <path d={path} fill="none" stroke={color} strokeWidth="2" vectorEffect="non-scaling-stroke" />
         <circle cx={x(data.length - 1)} cy={y(last[1])} r="3" fill={color} />
       </svg>

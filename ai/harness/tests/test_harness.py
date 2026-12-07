@@ -1,5 +1,4 @@
 """하네스 테스트. 가짜 LLM으로 툴 호출, 미래 정보 차단, 출력 검사, 채점 확인"""
-import datetime as dt
 import json
 
 import pandas as pd
@@ -10,7 +9,7 @@ from ai.harness.evolve import collect_cases
 from ai.harness.guards import validate_decision
 from ai.harness.llm import FakeLLM
 from ai.harness.scoring import score_frame, summarize
-from ai.harness.tools import KST, MarketSnapshot, Toolbox, tag_disclosure
+from ai.harness.tools import MarketSnapshot, Toolbox, tag_disclosure
 
 RUN = pd.Timestamp("2026-11-20")
 
@@ -28,10 +27,11 @@ def _snapshot():
     )
 
 
-def _news(query, n):
+def _news(code, n):
     return [
-        {"title": "미래 기사", "description": "", "published_at": dt.datetime(2026, 11, 21, 9, 0, tzinfo=KST)},
-        {"title": "유상증자 결정", "description": "대규모 유상증자", "published_at": dt.datetime(2026, 11, 20, 15, 0, tzinfo=KST)},
+        {"title": "미래 기사", "published": "2026-11-21", "risk": "하"},
+        {"title": "유상증자 결정", "summary": "대규모 유상증자", "published": "2026-11-20", "risk": "상", "cited": True},
+        {"title": "신제품 출시", "published": "2026-11-18", "risk": "하"},
     ]
 
 
@@ -42,14 +42,15 @@ def _disclosures(code, start, end):
 def test_context_has_versions_and_skills():
     ctx = build_context()
     assert ctx.prompt_version == "system@1"
-    assert "cr1" in ctx.skill_version and "dr1" in ctx.skill_version
+    assert "cr2" in ctx.skill_version and "dr1" in ctx.skill_version
     assert "급락 위험 검토 절차" in ctx.system_prompt
 
 
 def test_tools_block_future_news_and_tag_disclosures():
     tb = Toolbox(_snapshot(), news_fn=_news, disclosure_fn=_disclosures)
-    titles = [i["title"] for i in tb.search_news("테스트전자")["items"]]
-    assert titles == ["유상증자 결정"]
+    res = tb.search_news("000001")
+    assert [i["title"] for i in res["items"]] == ["유상증자 결정", "신제품 출시"]
+    assert res["news_risk"] == "상" and res["count"] == {"상": 1, "중": 0, "하": 1}
     assert tb.search_disclosures("000001")["items"][0]["risk_tag"] == "medium"
     assert tag_disclosure("감사보고서 (의견거절)") == "high"
     assert tag_disclosure("자기주식취득결정") == "positive"
@@ -101,7 +102,7 @@ def test_variants_limit_tools_and_skills():
 
     final = json.dumps({"judgment": "low", "agent_probability": 0.08, "reasons": ["r"]})
     llm = FakeLLM([
-        {"content": None, "tool_calls": [{"id": "1", "name": "search_news", "arguments": {"query": "x"}}]},
+        {"content": None, "tool_calls": [{"id": "1", "name": "search_news", "arguments": {"code": "000001"}}]},
         {"content": final, "tool_calls": []},
     ])
     ag = HarnessAgent(llm, Toolbox(_snapshot(), news_fn=_news), variant="signal")
@@ -110,5 +111,5 @@ def test_variants_limit_tools_and_skills():
     assert "# 스킬" not in llm.calls[0][0]["content"]
     assert dec["evidence"] == []  # signal 방식에서는 뉴스 검색이 막혀야 함
     full = HarnessAgent(FakeLLM([]), Toolbox(_snapshot()), variant="full")
-    assert full.ctx.prompt_version == "system@1" and "cr1" in full.ctx.skill_version
+    assert full.ctx.prompt_version == "system@1" and "cr2" in full.ctx.skill_version
     assert set(VARIANTS) == {"signal", "search", "full"}

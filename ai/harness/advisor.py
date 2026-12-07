@@ -1,0 +1,472 @@
+"""
+포트폴리오 상담. 화면에서 "1000만원 내에서 에어컨 관련 안전하게" 같이 입력하면 그 자리에서 짜 줌
+
+1. 요청 해석 (OpenAI): 문장 → 조건 (테마, 넣을/뺄 종목, 성향, 종목 수, 최대 비중, 예산)
+   이어서 "삼성전자 빼줘"라고 하면 이전 조건에서 바뀐 부분만 고침
+2. 후보
+   - 정해 둔 테마(stock_theme)는 태그로 찾음
+   - 목록에 없는 테마(에어컨 등)는 OpenAI 웹 검색으로 종목을 찾고, 그중 우리 DB에 있는 것만 씀
+3. 최적화: 오전 6시 추천과 같은 식 (ai/optimization/portfolio.py), 성향에 따라 λ, γ, 급락 컷만 바꿈
+4. 예산이 있으면 기준일 종가로 몇 주인지 계산 (1주 단위, 예산 안 넘게)
+5. 설명 (OpenAI)
+
+모델(Chronos, LightGBM)은 다시 안 돌리고 그날 결과를 읽기만 함.
+OpenAI 키가 없으면 키워드로 대충 해석하고, 웹 검색은 못 하고, 설명은 정해진 문장으로 씀.
+"""
+from __future__ import annotations
+
+import json
+import math
+import re
+from dataclasses import dataclass
+from functools import lru_cache
+
+import pandas as pd
+
+from ai.harness.guards import parse_json
+from ai.ingestion.themes import ALIASES, GROUPS, THEMES, normalize
+from ai.optimization.portfolio import PortfolioParams, recommend
+
+RISK = {
+    "안정형": {"lam": 6.0, "gamma": 1.0, "crash_cutoff": 0.15},
+    "중립": {"lam": 3.0, "gamma": 0.5, "crash_cutoff": 0.30},
+    "공격형": {"lam": 1.0, "gamma": 0.3, "crash_cutoff": 0.30},
+}
+EMPTY = {"themes": [], "custom_themes": [], "exclude_themes": [], "include": [], "exclude": [], "risk": "중립",
+         "n_stocks": None, "max_weight": None, "budget": None}
+LIQUIDITY_DROP = 0.2  # 거래대금 하위 20%는 후보에서 뺌 (직접 넣어 달라고 한 종목, 웹 검색 종목은 예외)
+
+PARSE_PROMPT = """너는 주식 포트폴리오 요청을 조건으로 바꾸는 역할이다. KOSPI 종목만 다룬다.
+현재 조건과 사용자의 새 말을 보고, 바뀐 조건 전체를 JSON 하나로 출력해라.
+
+- themes: 담고 싶은 테마. 이 목록에서만: {themes}
+- custom_themes: 위 목록에 없는 테마나 산업(예: 에어컨, 원전, 로봇). 짧은 단어로, 최대 3개
+- exclude_themes: 빼고 싶은 테마 (위 목록에서만)
+- include: 꼭 넣고 싶은 종목 이름, exclude: 빼고 싶은 종목 이름
+- risk: "안정형" | "중립" | "공격형" (안정성, 안전, 방어 → 안정형 / 수익, 공격, 성장 → 공격형 / 말 없으면 그대로)
+- n_stocks: 종목 수 (말 없으면 null), max_weight: 종목당 최대 비중 0~1 (말 없으면 null)
+- budget: 투자 예산 원 단위 정수 (1000만원 → 10000000, 말 없으면 그대로)
+- 새 말에서 언급한 것만 바꾸고 나머지는 현재 조건 그대로 둔다. "처음부터", "초기화"면 비운다.
+- 테마 대신 종목만 말하면 themes는 비우고 include에 넣는다.
+
+현재 조건: {spec}
+출력 형식: {{"themes": [], "custom_themes": [], "exclude_themes": [], "include": [], "exclude": [], "risk": "중립",
+"n_stocks": null, "max_weight": null, "budget": null}}"""
+
+EXPLAIN_PROMPT = """아래는 사용자의 요청과 그에 맞춰 계산한 포트폴리오다. 사용자에게 보여줄 답변을 한국어로 3~5문장 써라.
+- 어떤 조건으로 골랐는지, 비중이 큰 종목이 왜 큰지(급락 확률, 변동성), 빠진 종목이 있으면 왜 빠졌는지
+- 웹 검색으로 찾은 종목이 있으면 그렇게 찾았다고 말한다
+- 예산이 있으면 실제 매수 금액과 남는 현금을 말한다
+- 숫자는 아래에 있는 것만 쓴다. 없는 사실(실적, 뉴스 등)을 지어내지 않는다
+- 매수 권유처럼 쓰지 말고 "위험 기준으로 이렇게 나눴다"는 식으로. 마크다운 쓰지 말 것
+
+기준: {base} 장 마감 데이터, {target}부터 5거래일 급락 확률 기준
+요청: {message}
+조건: {spec}
+결과: {items}
+예산: {budget}
+웹 검색: {web}
+뺀 종목(일부): {excluded}
+주의: {warnings}"""
+
+
+# ---------- 1. 요청 해석 ----------
+
+def parse_budget(text: str) -> int | None:
+    """'1000만원', '천만 원', '3천만', '1억', '5,000,000원' → 원"""
+    t = text.replace(",", "").replace(" ", "")
+    units = {"억": 10**8, "천만": 10**7, "백만": 10**6, "만": 10**4}
+    m = re.search(r"(\d+(?:\.\d+)?)(억|천만|백만|만)원?", t)
+    if m:
+        return int(float(m.group(1)) * units[m.group(2)])
+    m = re.search(r"(?<!\d)(억|천만|백만)원", t)
+    if m:
+        return units[m.group(1)]
+    m = re.search(r"(\d{6,})원", t)
+    return int(m.group(1)) if m else None
+
+
+def clean_spec(raw: dict | None, prev: dict | None = None) -> dict:
+    """모델이 준 조건을 정리. 이상한 값은 이전 값 또는 기본값으로"""
+    base = {**EMPTY, **(prev or {})}
+    raw = raw if isinstance(raw, dict) else {}
+    out = dict(base)
+    for k in ("themes", "exclude_themes"):
+        if k in raw:
+            out[k] = normalize(raw[k] if isinstance(raw[k], list) else [raw[k]])
+    if "custom_themes" in raw:
+        v = raw["custom_themes"] if isinstance(raw["custom_themes"], list) else [raw["custom_themes"]]
+        known = set(THEMES) | set(ALIASES) | set(GROUPS)
+        custom = [str(x).strip()[:20] for x in v if str(x).strip()]
+        out["themes"] = list(dict.fromkeys(out["themes"] + normalize([c for c in custom if c in known])))
+        out["custom_themes"] = list(dict.fromkeys(c for c in custom if c not in known))[:3]
+    for k in ("include", "exclude"):
+        if k in raw:
+            v = raw[k] if isinstance(raw[k], list) else [raw[k]]
+            out[k] = list(dict.fromkeys(str(x).strip() for x in v if str(x).strip()))[:30]
+    if raw.get("risk") in RISK:
+        out["risk"] = raw["risk"]
+    if "n_stocks" in raw:
+        try:
+            n = int(raw["n_stocks"]) if raw["n_stocks"] is not None else None
+            out["n_stocks"] = n if n is None or 2 <= n <= 30 else base["n_stocks"]
+        except (TypeError, ValueError):
+            pass
+    if "max_weight" in raw:
+        try:
+            w = float(raw["max_weight"]) if raw["max_weight"] is not None else None
+            if w is not None and w > 1:  # 30 → 30%
+                w /= 100
+            out["max_weight"] = w if w is None or 0.05 <= w <= 1 else base["max_weight"]
+        except (TypeError, ValueError):
+            pass
+    if "budget" in raw:
+        b = raw["budget"]
+        if isinstance(b, str):
+            b = parse_budget(b) or re.sub(r"\D", "", b) or None
+        try:
+            b = int(float(b)) if b is not None else None
+            out["budget"] = b if b is None or 100_000 <= b <= 10**11 else base["budget"]
+        except (TypeError, ValueError):
+            pass
+    return out
+
+
+def keyword_spec(message: str, prev: dict | None = None) -> dict:
+    """OpenAI 없이 쓰는 해석. 테마·성향·종목 수·예산 정도만 알아들음"""
+    spec = dict(prev or EMPTY)
+    if re.search(r"처음부터|초기화|리셋", message):
+        spec = dict(EMPTY)
+    known = set(THEMES) | set(ALIASES) | set(GROUPS)
+    found = sorted((w for w in sorted(known, key=len, reverse=True) if w in message), key=message.find)  # 말한 순서대로
+    themes = normalize(found)
+    if themes:
+        if re.search(r"빼|제외|말고", message):
+            spec["exclude_themes"] = list(dict.fromkeys(spec.get("exclude_themes", []) + themes))
+        else:
+            spec["themes"] = themes
+    custom = [w for w in re.findall(r"([가-힣A-Za-z0-9]+)\s*관련", message) if w not in known]
+    if custom:
+        spec["custom_themes"] = custom[:3]
+        if not themes:
+            spec["themes"] = []
+    if re.search(r"안정|안전|방어|보수", message):
+        spec["risk"] = "안정형"
+    elif re.search(r"공격|고수익|수익률 높|성장", message):
+        spec["risk"] = "공격형"
+    m = re.search(r"(\d+)\s*(개|종목)", message)
+    if m:
+        spec["n_stocks"] = int(m.group(1))
+    b = parse_budget(message)
+    if b:
+        spec["budget"] = b
+    return clean_spec(spec, prev)
+
+
+def parse_request(message: str, prev: dict | None = None, llm=None) -> dict:
+    if llm is None:
+        return keyword_spec(message, prev)
+    sys = PARSE_PROMPT.format(themes=", ".join(THEMES), spec=json.dumps({**EMPTY, **(prev or {})}, ensure_ascii=False))
+    try:
+        resp = llm.chat([{"role": "system", "content": sys}, {"role": "user", "content": message}], json_mode=True)
+        raw = parse_json(resp.get("content"))
+    except Exception as e:
+        print(f"[advisor] 해석 실패, 키워드로 대신: {type(e).__name__}: {e}")
+        return keyword_spec(message, prev)
+    return clean_spec(raw, prev) if raw else keyword_spec(message, prev)
+
+
+# ---------- 2. 그날 데이터 ----------
+
+@dataclass
+class Market:
+    date: str
+    table: pd.DataFrame        # code, name, crash_probability, q50_ret, trading_value, close, themes(list)
+    prices: pd.DataFrame       # code, trade_date, close (최근 120일)
+
+
+@lru_cache(maxsize=4)
+def load_market(date: str) -> Market:
+    """date(기준일) 하루치를 읽어 둠. 같은 날 요청은 다시 안 읽음"""
+    from ai.common.data import is_common_stock, load_price_panel
+    from ai.common.db import ROOT, read_sql
+
+    scores = read_sql(
+        """
+        SELECT c.code, s.name, c.crash_probability::float AS crash_probability
+        FROM classification_result c JOIN stock_master s USING (code)
+        WHERE c.run_date = CAST(:d AS DATE) AND c.model_version =
+              (SELECT model_version FROM classification_result WHERE run_date = CAST(:d AS DATE)
+               GROUP BY model_version ORDER BY max(created_at) DESC LIMIT 1)
+        """, {"d": date})
+    adj = read_sql("SELECT code, agent_probability::float AS p FROM agent_decision WHERE run_date = CAST(:d AS DATE) "
+                   "AND position(':' in prompt_version) = 0", {"d": date})
+    if len(adj):
+        scores["crash_probability"] = scores["code"].map(dict(zip(adj["code"], adj["p"]))).fillna(scores["crash_probability"])
+
+    meta_path = ROOT / "models" / "crash_lgbm.json"
+    fm = json.loads(meta_path.read_text(encoding="utf-8")).get("forecast_model") if meta_path.exists() else None
+    q50 = read_sql("SELECT code, q50_ret::float AS q50_ret FROM forecast_feature WHERE model_name = :m "
+                   "AND base_date = CAST(:d AS DATE)", {"m": fm, "d": date}) if fm else pd.DataFrame(columns=["code", "q50_ret"])
+    themes = read_sql("SELECT code, theme FROM stock_theme")
+    tmap = themes.groupby("code")["theme"].apply(list).to_dict() if len(themes) else {}
+
+    start = (pd.Timestamp(date) - pd.Timedelta(days=120)).date().isoformat()
+    prices = load_price_panel(start=start, end=date)
+    tv = prices[prices["trade_date"] > pd.Timestamp(date) - pd.Timedelta(days=30)].groupby("code")["trading_value"].mean()
+    last_close = prices.sort_values("trade_date").groupby("code")["close"].last()
+
+    t = scores[scores["code"].map(is_common_stock)].merge(q50, on="code", how="left")
+    t["q50_ret"] = t["q50_ret"].fillna(0.0)
+    t["trading_value"] = t["code"].map(tv)
+    t["close"] = t["code"].map(last_close)
+    t["themes"] = t["code"].map(lambda c: tmap.get(c, []))
+    return Market(date, t.reset_index(drop=True), prices[["code", "trade_date", "close"]])
+
+
+def latest_date() -> str | None:
+    from ai.common.db import read_sql
+
+    d = read_sql("SELECT max(run_date) d FROM classification_result")["d"].iloc[0]
+    return None if d is None else str(d)
+
+
+@lru_cache(maxsize=64)
+def _web_theme_cached(keyword: str, date: str) -> tuple:
+    from ai.ingestion.web_news import search_theme_stocks
+
+    return tuple(search_theme_stocks(keyword))  # 같은 날 같은 테마는 한 번만 검색
+
+
+def default_theme_search(date: str):
+    import os
+
+    if not os.environ.get("OPENAI_API_KEY"):
+        return None
+    return lambda kw: list(_web_theme_cached(kw, date))
+
+
+# ---------- 3. 후보와 최적화 ----------
+
+def _match(names: list[str], table: pd.DataFrame) -> tuple[set[str], list[str]]:
+    """종목 이름(또는 코드) → 코드. 못 찾은 이름도 돌려줌"""
+    codes, missing = set(), []
+    for n in names:
+        hit = table[(table["code"] == n) | (table["name"] == n)]
+        if hit.empty:
+            hit = table[table["name"].str.contains(re.escape(n), na=False)]
+        if hit.empty:
+            missing.append(n)
+        else:
+            codes |= set(hit["code"].head(3))
+    return codes, missing
+
+
+def web_candidates(spec: dict, table: pd.DataFrame, theme_search) -> tuple[dict, list, list]:
+    """목록에 없는 테마를 웹 검색으로. 반환: {code: 이유}, 화면용 요약, 주의"""
+    found, summary, warnings = {}, [], []
+    for kw in spec["custom_themes"]:
+        if theme_search is None:
+            warnings.append(f"'{kw}'는 정해 둔 테마에 없어서 웹 검색이 필요한데 OpenAI 키가 없음")
+            continue
+        try:
+            hits = theme_search(kw)
+        except Exception as e:
+            warnings.append(f"'{kw}' 웹 검색 실패: {type(e).__name__}")
+            continue
+        ours, outside = [], []
+        for h in hits:
+            row = table[table["code"] == h["code"]] if h.get("code") else table.iloc[0:0]
+            if row.empty:
+                row = table[table["name"] == h["name"]]
+            if row.empty:
+                outside.append(h["name"])  # 코스닥이거나 우선주이거나 우리 DB에 없음
+                continue
+            code = row["code"].iloc[0]
+            found.setdefault(code, f"{kw}: {h.get('reason') or '웹 검색 결과'}")
+            ours.append(row["name"].iloc[0])
+        summary.append({"keyword": kw, "found": ours, "not_listed": outside})
+        if not ours:
+            warnings.append(f"웹 검색으로 '{kw}' 관련 종목을 찾았지만 KOSPI 보통주 중에는 없음")
+    return found, summary, warnings
+
+
+def to_shares(items: list[dict], prices: dict[str, float], budget: int) -> tuple[list[dict], int]:
+    """비중 → 주식 수. 1주 단위로 내림하고, 남은 돈으로 목표보다 덜 산 종목을 1주씩 채움 (예산은 안 넘음)"""
+    shares = {i["code"]: math.floor(i["weight"] * budget / prices[i["code"]]) for i in items}
+    cash = budget - sum(shares[c] * prices[c] for c in shares)
+    for _ in range(10_000):
+        gaps = [(i["weight"] * budget - shares[i["code"]] * prices[i["code"]], i["code"]) for i in items
+                if prices[i["code"]] <= cash]
+        if not gaps:
+            break
+        _, code = max(gaps)
+        shares[code] += 1
+        cash -= prices[code]
+    invested = budget - cash
+    out = []
+    for i in items:
+        amt = shares[i["code"]] * prices[i["code"]]
+        out.append({**i, "price": prices[i["code"]], "shares": shares[i["code"]], "amount": round(amt),
+                    "weight": round(amt / invested, 4) if invested else 0.0, "target_weight": i["weight"]})
+    return [o for o in out if o["shares"] > 0], round(cash)
+
+
+def build(spec: dict, market: Market, theme_search=None) -> dict:
+    t = market.table
+    params = PortfolioParams(**RISK[spec["risk"]])
+    warnings, excluded = [], []
+
+    inc, miss_inc = _match(spec["include"], t)
+    exc, miss_exc = _match(spec["exclude"], t)
+    for n in miss_inc + miss_exc:
+        warnings.append(f"'{n}' 종목을 KOSPI 보통주에서 못 찾음")
+    web, web_summary, w = web_candidates(spec, t, theme_search)
+    warnings += w
+
+    keep = t["code"].isin(inc) | t["code"].isin(web)  # 거래대금 필터 예외
+    if spec["themes"] or spec["custom_themes"]:
+        tagged = t["themes"].map(lambda ts: bool(set(ts) & set(spec["themes"])))
+        pool = t[tagged | keep]
+        if spec["themes"] and not t["themes"].map(len).any():
+            warnings.append("테마 태그가 아직 없음 (python -m ai.ingestion.themes 먼저)")
+    elif inc:
+        pool = t[t["code"].isin(inc)]
+    else:
+        pool = t
+    if spec["exclude_themes"]:
+        pool = pool[~pool["themes"].map(lambda ts: bool(set(ts) & set(spec["exclude_themes"]))) | pool["code"].isin(inc)]
+    pool = pool[~pool["code"].isin(exc)]
+
+    cut_tv = t["trading_value"].quantile(LIQUIDITY_DROP)
+    thin = (pool["trading_value"].fillna(0) < cut_tv) & ~pool["code"].isin(set(inc) | set(web))
+    for _, r in pool[thin].iterrows():
+        excluded.append({"code": r["code"], "name": r["name"], "reason": "거래대금이 너무 작음"})
+    pool = pool[~thin]
+
+    risky = pool["crash_probability"] > params.crash_cutoff
+    for _, r in pool[risky].iterrows():
+        excluded.append({"code": r["code"], "name": r["name"],
+                         "reason": f"급락 확률 {r['crash_probability']:.0%} (기준 {params.crash_cutoff:.0%} 초과)"})
+        if r["code"] in inc:
+            warnings.append(f"{r['name']}은(는) 넣어 달라고 했지만 급락 확률이 높아 뺌")
+    pool = pool[~risky]
+
+    budget = spec.get("budget")
+    info = t.set_index("code")
+    price = info["close"].to_dict()
+    empty = {"items": [], "excluded": excluded, "web": web_summary, "budget": None, "params": params.__dict__}
+
+    # 예산이 있으면 1주도 못 사는 종목을 빼고 다시 계산 (몇 번 반복)
+    for _ in range(5):
+        n_target = min(spec["n_stocks"] or len(pool), len(pool))
+        if n_target == 0:
+            return {**empty, "warnings": warnings + ["조건에 맞는 후보가 없음. 테마를 넓히거나 성향을 바꿔 보세요"]}
+        params.w_max = spec["max_weight"] or max(0.10, min(0.35, 1.5 / n_target))
+        cand = pool[["code", "crash_probability", "q50_ret"]]
+        res = recommend(cand, market.prices, params)
+        if spec["n_stocks"] and len(res) > spec["n_stocks"]:  # 상위 n개만 남기고 다시 계산
+            res = recommend(cand[cand["code"].isin(res["code"].head(spec["n_stocks"]))], market.prices, params)
+        if not budget:
+            break
+        pricey = [r.code for r in res.itertuples() if not price.get(r.code) or price[r.code] > r.weight * budget]
+        if not pricey:
+            break
+        for c in pricey:
+            p = price.get(c)
+            excluded.append({"code": c, "name": info.at[c, "name"],
+                             "reason": f"1주 가격({p:,.0f}원)이 배정 금액보다 커서 뺌" if p else "가격 정보 없음"})
+        pool = pool[~pool["code"].isin(pricey)]
+
+    for code in pool["code"]:
+        if code not in set(res["code"]) and not any(e["code"] == code for e in excluded):
+            why = "종목 수 제한으로 뺌" if spec["n_stocks"] else "변동성·급락 확률을 따졌을 때 비중 0"
+            excluded.append({"code": code, "name": info.at[code, "name"], "reason": why})
+
+    items = [{"code": r.code, "name": info.at[r.code, "name"], "weight": round(float(r.weight), 4),
+              "crash_probability": round(float(r.crash_probability), 4), "expected_return": round(float(r.expected_return), 4),
+              "themes": info.at[r.code, "themes"], "via": "web" if r.code in web else None, "web_reason": web.get(r.code)}
+             for r in res.itertuples()]
+
+    budget_info = None
+    if budget and items:
+        items, cash = to_shares(items, price, budget)
+        budget_info = {"budget": budget, "invested": budget - cash, "cash": cash}
+        warnings.append(f"{market.date} 종가로 계산한 주식 수라 실제 매수가와 다를 수 있음 (수수료·세금 제외)")
+
+    if 0 < len(items) < 5:
+        warnings.append(f"종목이 {len(items)}개뿐이라 한 종목이 흔들리면 영향이 큼")
+    if items and not budget and sum(abs(i["weight"] - params.w_max) < 1e-3 for i in items) >= 3:
+        warnings.append(f"여러 종목이 비중 상한({params.w_max:.0%})에 걸림")
+    if not items:
+        warnings.append("예산 안에서 살 수 있는 종목이 없음" if budget else "조건에 맞는 후보가 없음")
+    return {"items": items, "excluded": excluded, "warnings": warnings, "web": web_summary, "budget": budget_info,
+            "params": params.__dict__}
+
+
+# ---------- 4. 설명 ----------
+
+def won(v) -> str:
+    return f"{v / 10**4:,.0f}만원" if v >= 10**4 else f"{v:,.0f}원"
+
+
+def template_reply(spec: dict, result: dict) -> str:
+    items = result["items"]
+    if not items:
+        return "조건에 맞는 종목을 찾지 못했어요. 테마를 넓히거나 성향을 바꿔 보세요."
+    what = ", ".join(spec["themes"] + spec["custom_themes"]) or "전체 KOSPI"
+    top = ", ".join(f"{i['name']} {i['weight']:.0%}" for i in items[:3])
+    msg = f"{what}에서 {spec['risk']} 기준으로 {len(items)}개 종목에 나눴어요. 비중이 큰 종목은 {top}입니다."
+    if any(i.get("via") == "web" for i in items):
+        msg += " 정해 둔 테마에 없는 건 웹 검색으로 종목을 찾았어요."
+    if result.get("budget"):
+        b = result["budget"]
+        msg += f" 예산 {won(b['budget'])} 중 {won(b['invested'])}을 쓰고 {b['cash']:,}원이 남아요."
+    if result["excluded"]:
+        msg += f" 후보 중 {len(result['excluded'])}개 종목은 뺐고, 이유는 '뺀 종목'에 있어요."
+    return msg
+
+
+def explain(message: str, spec: dict, result: dict, base: str, target: str, llm=None) -> str:
+    if llm is None or not result["items"]:
+        return template_reply(spec, result)
+    keys = ("name", "weight", "crash_probability", "themes", "via", "shares", "amount")
+    items = [{k: i[k] for k in keys if k in i} for i in result["items"]]
+    prompt = EXPLAIN_PROMPT.format(base=base, target=target, message=message, spec=json.dumps(spec, ensure_ascii=False),
+                                   items=json.dumps(items, ensure_ascii=False), warnings=result["warnings"],
+                                   budget=json.dumps(result.get("budget"), ensure_ascii=False),
+                                   web=json.dumps(result.get("web"), ensure_ascii=False),
+                                   excluded=json.dumps(result["excluded"][:8], ensure_ascii=False))
+    try:
+        text = (llm.chat([{"role": "user", "content": prompt}]).get("content") or "").strip()
+        return text or template_reply(spec, result)
+    except Exception as e:
+        print(f"[advisor] 설명 실패: {type(e).__name__}: {e}")
+        return template_reply(spec, result)
+
+
+def default_llm():
+    import os
+
+    if not os.environ.get("OPENAI_API_KEY"):
+        return None
+    from ai.harness.llm import OpenAILLM
+
+    return OpenAILLM()
+
+
+def advise(message: str, prev_spec: dict | None = None, date: str | None = None, llm="auto",
+           market: Market | None = None, theme_search="auto") -> dict:
+    from ai.common.trading_days import next_trading_day
+
+    llm = default_llm() if llm == "auto" else llm
+    date = date or (market.date if market else latest_date())
+    if date is None:
+        raise LookupError("아직 예측 결과가 없음. run_daily를 먼저 돌려야 함")
+    market = market or load_market(date)
+    theme_search = default_theme_search(date) if theme_search == "auto" else theme_search
+    spec = parse_request(message, prev_spec, llm)
+    result = build(spec, market, theme_search)
+    target = next_trading_day(date).isoformat()
+    return {"date": date, "target_date": target, "spec": spec, **result,
+            "reply": explain(message, spec, result, date, target, llm), "used_llm": llm is not None}
