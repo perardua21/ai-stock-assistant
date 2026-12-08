@@ -34,7 +34,12 @@ class ChronosForecaster:
         self.model_id = model_id
         self.device = device
         self.horizon = horizon
-        self.batch_size = batch_size
+        import os
+        self.batch_size = int(
+            os.environ.get("CHRONOS_BATCH_SIZE", batch_size)
+        )
+        if self.batch_size < 1:
+            raise ValueError("CHRONOS_BATCH_SIZE must be positive")
         self.quantile_levels = quantile_levels
         self._pipe = None
 

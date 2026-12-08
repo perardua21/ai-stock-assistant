@@ -46,7 +46,11 @@ def run(date: str | None = None, skip_ingest=False, ingest_days=10, top_k=10, n_
         from ai.ingestion import pykrx_market
         from ai.ingestion.run_ingest import load_codes
         start = (d - pd.Timedelta(days=ingest_days)).strftime("%Y%m%d")
-        pykrx_market.fetch_all([s["code"] for s in load_codes()], start, d.strftime("%Y%m%d"))
+        if os.environ.get("DAILY_INGEST_MODE") == "fast":
+            from ai.ingestion import daily_market
+            daily_market.run(start, d.strftime("%Y%m%d"))
+        else:
+            pykrx_market.fetch_all([s["code"] for s in load_codes()], start, d.strftime("%Y%m%d"))
 
     step("2. 라벨 갱신")
     recent = load_price_panel(start=(d - pd.Timedelta(days=40)).date().isoformat(), end=d.date().isoformat())

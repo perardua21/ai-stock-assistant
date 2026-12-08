@@ -83,6 +83,8 @@ def _krx(fn, start, end, code, cols: dict) -> pd.DataFrame:
 
         if result is not None:
             parts.append(result)
+        elif (pd.Timestamp(e) - pd.Timestamp(s)).days < 90:
+            failed_chunks.append(f"{s}~{e}")
         else:
             print(
                 f"[info] {code} {s}~{e}: "

@@ -55,7 +55,14 @@ def run(start=None, end=None, date=None, stride=1, use_covariates=True, model_id
         tag=None, codes=None, context_length=256, horizon=5, codes_per_batch=50, skip_existing=True,
         forecaster=None):
     """종목 50개씩 끊어서 window 만들기 → 예측 → 저장. 중간에 끊겨도 다시 돌리면 이어서 한다."""
+    import os
     from ai.forecasting.windows import pick_dates
+
+    codes_per_batch = int(
+        os.environ.get("CHRONOS_CODES_PER_BATCH", codes_per_batch)
+    )
+    if codes_per_batch < 1:
+        raise ValueError("CHRONOS_CODES_PER_BATCH must be positive")
 
     name = model_name_of(use_covariates, tag)
     # context_length 만큼 과거가 필요해서 조회 시작일을 넉넉히 당긴다

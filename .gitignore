@@ -50,3 +50,8 @@ ai/harness/skills/proposed/*
 
 # 수집 실패 로그
 logs/
+
+# Local backups and temporary repair scripts
+*.bak
+backups/
+apply_ingestion_fix.py
