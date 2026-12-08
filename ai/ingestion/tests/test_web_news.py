@@ -82,10 +82,72 @@ def test_trading_days():
     assert label("2026-12-08") == "12월 8일(화)"
 
 
-def test_search_theme_stocks():
-    arts = [{"name": "가공조", "code": "1230", "reason": "에어컨 제조"}, {"name": "가공조", "code": "001230"},
-            {"name": "나냉동", "code": "A004560", "reason": "냉동공조"}, {"code": "x"}]
+def test_search_theme_stocks(monkeypatch):
+    valid = {
+        "name": "가공조",
+        "code": "001230",
+        "reason": "에어컨 제조",
+        "evidence": "냉방기기 제조 사업",
+        "url": "https://example.com/hvac",
+        "relevance": "direct",
+    }
+
+    arts = [
+        valid,
+        dict(valid),
+        {
+            **valid,
+            "name": "나냉동",
+            "code": "004560",
+            "url": "https://example.com/cooling",
+        },
+        {
+            **valid,
+            "code": "1230",
+        },
+        {
+            **valid,
+            "code": "A004560",
+        },
+        {
+            **valid,
+            "code": "007890",
+            "url": "https://example.com/uncited",
+        },
+        {
+            **valid,
+            "code": "007891",
+            "relevance": "indirect",
+        },
+        {
+            **valid,
+            "code": "007892",
+            "evidence": "",
+        },
+        {"code": "x"},
+    ]
+
+    monkeypatch.setattr(
+        wn,
+        "_citations",
+        lambda resp: {
+            "https://example.com/hvac",
+            "https://example.com/cooling",
+        },
+    )
+
     client = fake_client(json.dumps(arts, ensure_ascii=False))
-    out = wn.search_theme_stocks("에어컨", client=client, model="m")
-    assert [(o["name"], o["code"]) for o in out] == [("가공조", "001230"), ("나냉동", "004560")]
-    assert "에어컨" in client.responses.calls[0]["input"]
+    out = wn.search_theme_stocks(
+        "에어컨", client=client, model="m"
+    )
+
+    assert [(o["name"], o["code"]) for o in out] == [
+        ("가공조", "001230"),
+        ("나냉동", "004560"),
+    ]
+
+    assert all(o["cited"] for o in out)
+    assert all(o["relevance"] == "direct" for o in out)
+    assert all(o["evidence"] for o in out)
+
+

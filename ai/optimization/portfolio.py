@@ -26,6 +26,8 @@ class PortfolioParams:
     shrink: float = 0.2         # 공분산 축소 비율
     lookback: int = 60          # 공분산 계산 기간 (거래일)
     horizon: int = 5
+    allow_cash: bool = False
+    min_cash: float = 0.0
 
 
 def covariance(returns: pd.DataFrame, horizon: int = 5, shrink: float = 0.2) -> np.ndarray:
@@ -40,7 +42,19 @@ def optimize(mu: np.ndarray, cov: np.ndarray, p_crash: np.ndarray, params: Portf
     n = len(mu)
     if n == 0:
         return np.array([])
-    w_max = max(params.w_max, 1.0 / n)  # 후보가 적으면 상한을 풀어 줘야 합이 1이 된다
+    if params.allow_cash:
+        w_max = params.w_max
+
+        if not 0 < w_max <= 1:
+            raise ValueError("Invalid max weight")
+
+        if not 0 <= params.min_cash <= 1:
+            raise ValueError("Invalid cash reserve")
+
+        target = min(1.0 - params.min_cash, n * w_max)
+    else:
+        w_max = max(params.w_max, 1.0 / n)
+        target = 1.0  # 후보가 적으면 상한을 풀어 줘야 합이 1이 된다
 
     def neg_obj(w):
         return -(mu @ w - params.lam * w @ cov @ w - params.gamma * p_crash @ w)
@@ -48,13 +62,20 @@ def optimize(mu: np.ndarray, cov: np.ndarray, p_crash: np.ndarray, params: Portf
     def neg_grad(w):
         return -(mu - 2 * params.lam * cov @ w - params.gamma * p_crash)
 
-    w0 = np.full(n, 1.0 / n)
+    w0 = np.full(n, target / n)
     res = minimize(neg_obj, w0, jac=neg_grad, method="SLSQP", bounds=[(0.0, w_max)] * n,
-                   constraints=[{"type": "eq", "fun": lambda w: w.sum() - 1.0, "jac": lambda w: np.ones(n)}],
+                   constraints=[{"type": "eq", "fun": lambda w: w.sum() - target, "jac": lambda w: np.ones(n)}],
                    options={"maxiter": 500, "ftol": 1e-10})
-    w = np.clip(res.x if res.success else w0, 0, None)
+    w = np.clip(res.x if res.success else w0, 0, w_max)
+
+    if params.allow_cash:
+        if w.sum() > target:
+            w *= target / w.sum()
+        w[w < 1e-4] = 0.0
+        return w
+
     w[w < 1e-4] = 0.0
-    return w / w.sum()
+    return w / w.sum() if w.sum() else w0
 
 
 def recommend(candidates: pd.DataFrame, price_panel: pd.DataFrame, params: PortfolioParams | None = None) -> pd.DataFrame:

@@ -28,15 +28,16 @@ function specChips(s) {
 
 function Result({ r, onSelect }) {
   const [open, setOpen] = useState(false);
-  const maxW = Math.max(...r.items.map((i) => i.weight), 0.01);
   const budget = r.budget;
+  const cashWeight = r.cash_weight ??
+    (budget ? budget.cash / budget.budget : 0);
   const web = (r.web || []).filter((w) => w.found.length || w.not_listed.length);
   return (
     <div className="result">
       {web.map((w) => (
         <p key={w.keyword} className="web-note">
           <span className="badge web">웹 검색</span> '{w.keyword}' 관련으로 찾은 종목: {w.found.join(", ") || "KOSPI에는 없음"}
-          {w.not_listed.length > 0 && <span className="muted"> · 코스닥 등이라 제외: {w.not_listed.join(", ")}</span>}
+          {w.not_listed.length > 0 && <span className="muted"> · DB 미등록 또는 종목 정보 불일치로 제외: {w.not_listed.join(", ")}</span>}
         </p>
       ))}
       {budget && (
@@ -46,7 +47,7 @@ function Result({ r, onSelect }) {
             <b>{manwon(budget.invested)}</b>
           </div>
           <div>
-            <span>남는 현금</span>
+            <span>보유 현금 ({pct(cashWeight)})</span>
             <b>{manwon(budget.cash)}</b>
           </div>
           <div>
@@ -55,6 +56,13 @@ function Result({ r, onSelect }) {
           </div>
         </div>
       )}
+      {cashWeight > 0 && (
+        <p className="hint">
+          주식 투자 비중 {pct(1 - cashWeight)} ·
+          현금 보유 비중 {pct(cashWeight)}
+        </p>
+      )}
+
       {r.items.length > 0 && (
         <table className="tbl small">
           <thead>
@@ -62,7 +70,7 @@ function Result({ r, onSelect }) {
               <th>종목</th>
               <th>테마</th>
               {budget && <th className="r">주수 · 금액</th>}
-              <th>비중</th>
+              <th>전체 자산 대비 비중</th>
               <th className="r">급락 확률</th>
               <th />
             </tr>
@@ -86,7 +94,7 @@ function Result({ r, onSelect }) {
                 )}
                 <td>
                   <div className="bar green">
-                    <i style={{ width: `${(i.weight / maxW) * 100}%` }} />
+                    <i style={{ width: `${i.weight * 100}%` }} />
                     <span>{pct(i.weight)}</span>
                   </div>
                 </td>
