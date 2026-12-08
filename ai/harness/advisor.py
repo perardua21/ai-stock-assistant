@@ -32,6 +32,12 @@ RISK = {
     "중립": {"lam": 3.0, "gamma": 0.5, "crash_cutoff": 0.30},
     "공격형": {"lam": 1.0, "gamma": 0.3, "crash_cutoff": 0.30},
 }
+RISK_LIMITS = {
+    "안정형": {"w_max": 0.20, "min_cash": 0.10},
+    "중립": {"w_max": 0.30, "min_cash": 0.05},
+    "공격형": {"w_max": 0.40, "min_cash": 0.00},
+}
+
 EMPTY = {"themes": [], "custom_themes": [], "exclude_themes": [], "include": [], "exclude": [], "risk": "중립",
          "n_stocks": None, "max_weight": None, "budget": None}
 LIQUIDITY_DROP = 0.2  # 거래대금 하위 20%는 후보에서 뺌 (직접 넣어 달라고 한 종목, 웹 검색 종목은 예외)
@@ -276,45 +282,93 @@ def web_candidates(spec: dict, table: pd.DataFrame, theme_search) -> tuple[dict,
             continue
         ours, outside = [], []
         for h in hits:
-            row = table[table["code"] == h["code"]] if h.get("code") else table.iloc[0:0]
-            if row.empty:
-                row = table[table["name"] == h["name"]]
-            if row.empty:
-                outside.append(h["name"])  # 코스닥이거나 우선주이거나 우리 DB에 없음
+            if not isinstance(h, dict):
                 continue
-            code = row["code"].iloc[0]
-            found.setdefault(code, f"{kw}: {h.get('reason') or '웹 검색 결과'}")
+
+            name = str(h.get("name") or "").strip()
+            code = str(h.get("code") or "").strip()
+
+            if (
+                h.get("relevance") != "direct"
+                or h.get("cited") is not True
+                or not h.get("evidence")
+                or not h.get("reason")
+                or not str(h.get("url") or "").startswith("https://")
+            ):
+                warnings.append(
+                    f"{name or '알 수 없는 종목'}: "
+                    "직접적인 사업 관련성 또는 출처 확인 부족으로 제외"
+                )
+                continue
+
+            row = table[
+                (table["code"] == code)
+                & (table["name"] == name)
+            ]
+
+            if row.empty:
+                outside.append(name)
+                continue
+
+            found.setdefault(
+                code,
+                f"{kw}: {h['reason']} | 근거: {h['evidence']} "
+                f"| 출처: {h['url']}"
+            )
+
             ours.append(row["name"].iloc[0])
+
         summary.append({"keyword": kw, "found": ours, "not_listed": outside})
         if not ours:
-            warnings.append(f"웹 검색으로 '{kw}' 관련 종목을 찾았지만 KOSPI 보통주 중에는 없음")
+            warnings.append(f"웹 검색으로 '{kw}' 관련성과 출처가 확인된 KOSPI 보통주 후보가 없음")
     return found, summary, warnings
 
 
-def to_shares(items: list[dict], prices: dict[str, float], budget: int) -> tuple[list[dict], int]:
-    """비중 → 주식 수. 1주 단위로 내림하고, 남은 돈으로 목표보다 덜 산 종목을 1주씩 채움 (예산은 안 넘음)"""
-    shares = {i["code"]: math.floor(i["weight"] * budget / prices[i["code"]]) for i in items}
-    cash = budget - sum(shares[c] * prices[c] for c in shares)
-    for _ in range(10_000):
-        gaps = [(i["weight"] * budget - shares[i["code"]] * prices[i["code"]], i["code"]) for i in items
-                if prices[i["code"]] <= cash]
-        if not gaps:
-            break
-        _, code = max(gaps)
-        shares[code] += 1
-        cash -= prices[code]
-    invested = budget - cash
+def to_shares(items: list[dict], prices: dict[str, float],
+              budget: int) -> tuple[list[dict], int]:
+    """전체 예산 기준 목표 비중을 넘지 않도록 주식 수 계산."""
     out = []
-    for i in items:
-        amt = shares[i["code"]] * prices[i["code"]]
-        out.append({**i, "price": prices[i["code"]], "shares": shares[i["code"]], "amount": round(amt),
-                    "weight": round(amt / invested, 4) if invested else 0.0, "target_weight": i["weight"]})
-    return [o for o in out if o["shares"] > 0], round(cash)
+    invested = 0
+
+    for item in items:
+        code = item["code"]
+        price = float(prices.get(code, 0))
+
+        if not math.isfinite(price) or price <= 0:
+            continue
+
+        shares = math.floor(item["weight"] * budget / price)
+
+        if shares <= 0:
+            continue
+
+        amount = shares * price
+
+        if invested + amount > budget:
+            continue
+
+        invested += amount
+
+        out.append({
+            **item,
+            "price": price,
+            "shares": shares,
+            "amount": round(amount),
+            "weight": round(amount / budget, 4),
+            "target_weight": item["weight"],
+        })
+
+    return out, round(budget - invested)
+
 
 
 def build(spec: dict, market: Market, theme_search=None) -> dict:
     t = market.table
-    params = PortfolioParams(**RISK[spec["risk"]])
+    params = PortfolioParams(
+        **RISK[spec["risk"]],
+        **RISK_LIMITS[spec["risk"]],
+        allow_cash=True,
+    )
     warnings, excluded = [], []
 
     inc, miss_inc = _match(spec["include"], t)
@@ -355,14 +409,33 @@ def build(spec: dict, market: Market, theme_search=None) -> dict:
     budget = spec.get("budget")
     info = t.set_index("code")
     price = info["close"].to_dict()
-    empty = {"items": [], "excluded": excluded, "web": web_summary, "budget": None, "params": params.__dict__}
+    empty = {
+        "items": [],
+        "excluded": excluded,
+        "web": web_summary,
+        "budget": (
+            {"budget": budget, "invested": 0, "cash": budget}
+            if budget else None
+        ),
+        "cash_weight": 1.0,
+        "params": params.__dict__,
+    }
 
     # 예산이 있으면 1주도 못 사는 종목을 빼고 다시 계산 (몇 번 반복)
     for _ in range(5):
         n_target = min(spec["n_stocks"] or len(pool), len(pool))
         if n_target == 0:
             return {**empty, "warnings": warnings + ["조건에 맞는 후보가 없음. 테마를 넓히거나 성향을 바꿔 보세요"]}
-        params.w_max = spec["max_weight"] or max(0.10, min(0.35, 1.5 / n_target))
+        risk_cap = RISK_LIMITS[spec["risk"]]["w_max"]
+        params.w_max = min(
+            spec["max_weight"] or risk_cap,
+            risk_cap,
+        )
+        pool = pool[
+            pool["close"].notna()
+            & (pool["close"] > 0)
+            & pool["crash_probability"].notna()
+        ]
         cand = pool[["code", "crash_probability", "q50_ret"]]
         res = recommend(cand, market.prices, params)
         if spec["n_stocks"] and len(res) > spec["n_stocks"]:  # 상위 n개만 남기고 다시 계산
@@ -388,7 +461,10 @@ def build(spec: dict, market: Market, theme_search=None) -> dict:
               "themes": info.at[r.code, "themes"], "via": "web" if r.code in web else None, "web_reason": web.get(r.code)}
              for r in res.itertuples()]
 
-    budget_info = None
+    budget_info = (
+        {"budget": budget, "invested": 0, "cash": budget}
+        if budget else None
+    )
     if budget and items:
         items, cash = to_shares(items, price, budget)
         budget_info = {"budget": budget, "invested": budget - cash, "cash": cash}
@@ -400,7 +476,19 @@ def build(spec: dict, market: Market, theme_search=None) -> dict:
         warnings.append(f"여러 종목이 비중 상한({params.w_max:.0%})에 걸림")
     if not items:
         warnings.append("예산 안에서 살 수 있는 종목이 없음" if budget else "조건에 맞는 후보가 없음")
-    return {"items": items, "excluded": excluded, "warnings": warnings, "web": web_summary, "budget": budget_info,
+    cash_weight = (
+        budget_info["cash"] / budget
+        if budget and budget_info
+        else max(0.0, 1.0 - sum(i["weight"] for i in items))
+    )
+
+    if cash_weight > 0.01:
+        warnings.append(
+            f"위험 및 비중 제한에 따라 현금 {cash_weight:.1%} 보유"
+        )
+
+    return {"cash_weight": cash_weight,
+            "items": items, "excluded": excluded, "warnings": warnings, "web": web_summary, "budget": budget_info,
             "params": params.__dict__}
 
 

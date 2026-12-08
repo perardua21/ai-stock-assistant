@@ -65,7 +65,8 @@ def test_build_filters_and_weights():
     r = adv.build(spec, m)
     codes = [i["code"] for i in r["items"]]
     assert set(codes) <= {"000010", "000020", "000030", "000070"}
-    assert abs(sum(i["weight"] for i in r["items"]) - 1) < 1e-6
+    assert sum(i["weight"] for i in r["items"]) <= 0.9 + 1e-6
+    assert all(i["weight"] <= 0.2 + 1e-6 for i in r["items"])
     reasons = {e["code"]: e["reason"] for e in r["excluded"]}
     assert "15%" in reasons["000040"] and "거래대금" in reasons["000060"] and "000090" in reasons
     assert "000050" not in codes and "000080" not in codes  # 다른 테마
@@ -123,9 +124,29 @@ def test_llm_custom_theme_split():
 
 
 def test_build_with_web_search_theme():
-    found = [{"name": "아식품", "code": "000080", "reason": "에어컨 부품"},
-             {"name": "다전지", "code": "", "reason": "공조"},
-             {"name": "코스닥공조", "code": "123450", "reason": "에어컨 제조"}]
+    found = [
+        {
+            "name": "아식품", "code": "000080",
+            "reason": "에어컨 부품",
+            "evidence": "공조용 부품 제조",
+            "url": "https://example.com/a",
+            "relevance": "direct", "cited": True,
+        },
+        {
+            "name": "다전지", "code": "000030",
+            "reason": "공조",
+            "evidence": "냉방기기 부품 공급",
+            "url": "https://example.com/b",
+            "relevance": "direct", "cited": True,
+        },
+        {
+            "name": "코스닥공조", "code": "123450",
+            "reason": "에어컨 제조",
+            "evidence": "냉방기기 제조 사업",
+            "url": "https://example.com/c",
+            "relevance": "direct", "cited": True,
+        },
+    ]
     spec = {**adv.EMPTY, "custom_themes": ["에어컨"]}
     r = adv.build(spec, _market(), theme_search=lambda kw: found)
     codes = {i["code"]: i for i in r["items"]}
@@ -144,7 +165,7 @@ def test_budget_to_shares():
     total = sum(i["amount"] for i in r["items"])
     assert total == b["invested"] <= 1_000_000 and b["cash"] == 1_000_000 - total
     assert all(i["shares"] >= 1 and i["amount"] == i["shares"] * i["price"] for i in r["items"])
-    assert min(i["price"] for i in r["items"]) > b["cash"]          # 남은 돈으로 더 살 수 있는 종목이 없어야 함
+    assert all(i["weight"] <= i["target_weight"] + 1e-4 for i in r["items"])          # 남은 돈으로 더 살 수 있는 종목이 없어야 함
     reasons = {e["code"]: e["reason"] for e in r["excluded"]}
     assert "1주 가격" in reasons["000070"]                           # 90만원짜리는 배정 금액보다 비쌈
     assert any("종가로 계산" in w for w in r["warnings"])
@@ -153,3 +174,99 @@ def test_budget_to_shares():
 def test_advise_reply_mentions_budget_without_llm():
     out = adv.advise("1000만원으로 반도체, 배터리 안정적으로", llm=None, market=_market(), theme_search=None)
     assert out["budget"]["budget"] == 10_000_000 and "남아요" in out["reply"]
+
+
+def test_stable_single_stock_keeps_cash():
+    spec = {
+        **adv.EMPTY,
+        "include": ["아식품"],
+        "risk": "안정형",
+        "budget": 10_000_000,
+    }
+
+    result = adv.build(spec, _market())
+
+    assert len(result["items"]) == 1
+    assert result["items"][0]["weight"] <= 0.2
+    assert result["budget"]["cash"] >= 8_000_000
+
+
+def test_to_shares_respects_target_weight():
+    items = [{"code": "000010", "weight": 0.2}]
+
+    result, cash = adv.to_shares(
+        items,
+        {"000010": 50_000},
+        10_000_000,
+    )
+
+    assert result[0]["shares"] == 40
+    assert result[0]["amount"] == 2_000_000
+    assert cash == 8_000_000
+
+
+def test_web_rejects_indirect_company():
+    hits = [{
+        "name": "아식품",
+        "code": "000080",
+        "reason": "간접 수혜",
+        "evidence": "관련 제품을 사용하는 고객사",
+        "url": "https://example.com/a",
+        "relevance": "indirect",
+        "cited": True,
+    }]
+
+    spec = {
+        **adv.EMPTY,
+        "custom_themes": ["에어컨"],
+        "budget": 10_000_000,
+        "risk": "안정형",
+    }
+
+    result = adv.build(spec, _market(), lambda kw: hits)
+
+    assert result["items"] == []
+    assert result["cash_weight"] == 1.0
+    assert result["budget"]["cash"] == 10_000_000
+
+
+def test_web_rejects_uncited_company():
+    hits = [{
+        "name": "아식품",
+        "code": "000080",
+        "reason": "에어컨 부품",
+        "evidence": "관련 제품 생산",
+        "url": "https://example.com/a",
+        "relevance": "direct",
+        "cited": False,
+    }]
+
+    spec = {
+        **adv.EMPTY,
+        "custom_themes": ["에어컨"],
+    }
+
+    result = adv.build(spec, _market(), lambda kw: hits)
+
+    assert result["items"] == []
+
+
+def test_web_rejects_mismatched_stock_code():
+    hits = [{
+        "name": "아식품",
+        "code": "000010",
+        "reason": "에어컨 부품",
+        "evidence": "관련 제품 생산",
+        "url": "https://example.com/a",
+        "relevance": "direct",
+        "cited": True,
+    }]
+
+    spec = {
+        **adv.EMPTY,
+        "custom_themes": ["에어컨"],
+    }
+
+    result = adv.build(spec, _market(), lambda kw: hits)
+
+    assert result["items"] == []
