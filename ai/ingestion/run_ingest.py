@@ -16,8 +16,22 @@ SEED_PATH = pathlib.Path(__file__).resolve().parents[2] / "db" / "seed" / "kospi
 
 
 def load_codes(limit: int | None = None) -> list[dict]:
-    with open(SEED_PATH, encoding="utf-8") as f:
-        rows = list(csv.DictReader(f))
+
+    from ai.common.db import read_sql
+
+    df = read_sql("""
+        SELECT code, name, market, listed_date
+        FROM stock_master
+        WHERE is_active = TRUE
+          AND market = 'KOSPI'
+        ORDER BY code
+    """)
+
+    rows = df.to_dict(orient="records")
+
+    if not rows:
+        raise RuntimeError("stock_master에 수집 대상 종목 없음")
+
     return rows[:limit] if limit else rows
 
 

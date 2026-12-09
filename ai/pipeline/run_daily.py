@@ -41,6 +41,24 @@ def run(date: str | None = None, skip_ingest=False, ingest_days=10, top_k=10, n_
     d = pd.Timestamp(date or default_base_date())
     target = next_trading_day(d)
     print(f"{label(d)} 장 마감 기준 → {label(target)} 예측")
+    if not skip_ingest and date is None:
+
+        step("0. 신규 상장 종목 갱신")
+
+        try:
+            from ai.ingestion import stock_master_update
+
+            stock_master_update.run(
+                date=d.strftime("%Y%m%d"),
+                apply=True,
+            )
+
+        except Exception as e:
+            print(
+                f"[warn] Stock master update failed: "
+                f"{type(e).__name__}: {e}"
+            )
+
     if not skip_ingest:
         step("1. 수집")
         from ai.ingestion import pykrx_market
@@ -51,6 +69,25 @@ def run(date: str | None = None, skip_ingest=False, ingest_days=10, top_k=10, n_
             daily_market.run(start, d.strftime("%Y%m%d"))
         else:
             pykrx_market.fetch_all([s["code"] for s in load_codes()], start, d.strftime("%Y%m%d"))
+
+    if (
+        not skip_ingest
+        and use_llm
+        and date is None
+        and os.environ.get("AUTO_THEME_UPDATE", "1") == "1"
+    ):
+        step("1-1. 기업 사업 정보 및 테마 갱신")
+
+        try:
+            from ai.ingestion import theme_refresh
+
+            theme_refresh.run(limit=50)
+
+        except Exception as e:
+            print(
+                f"[warn] Theme refresh failed: "
+                f"{type(e).__name__}"
+            )
 
     step("2. 라벨 갱신")
     recent = load_price_panel(start=(d - pd.Timedelta(days=40)).date().isoformat(), end=d.date().isoformat())

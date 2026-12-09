@@ -61,8 +61,14 @@ PARSE_PROMPT = """너는 주식 포트폴리오 요청을 조건으로 바꾸는
 
 EXPLAIN_PROMPT = """아래는 사용자의 요청과 그에 맞춰 계산한 포트폴리오다. 사용자에게 보여줄 답변을 한국어로 3~5문장 써라.
 - 어떤 조건으로 골랐는지, 비중이 큰 종목이 왜 큰지(급락 확률, 변동성), 빠진 종목이 있으면 왜 빠졌는지
-- 웹 검색으로 찾은 종목이 있으면 그렇게 찾았다고 말한다
+- 검색 출처가 dart이면 OpenDART 사업보고서, web이면 웹 검색이라고 설명한다
 - 예산이 있으면 실제 매수 금액과 남는 현금을 말한다
+- 검색 출처는 web 데이터의 sources 필드를 기준으로 설명한다.
+- sources가 dart이면 웹 검색이 아니라 OpenDART 사업보고서라고 설명한다.
+- 급락 확률을 임의로 반올림하거나 범위를 단정하지 않는다.
+- crash_probability는 100을 곱해 백분율로 해석한다.
+- 낮은 예측 급락 확률이 투자 안전성을 보장한다고 말하지 않는다.
+- 제외 종목의 이유는 excluded에 기록된 내용만 사용한다.
 - 숫자는 아래에 있는 것만 쓴다. 없는 사실(실적, 뉴스 등)을 지어내지 않는다
 - 매수 권유처럼 쓰지 말고 "위험 기준으로 이렇게 나눴다"는 식으로. 마크다운 쓰지 말 것
 
@@ -245,11 +251,39 @@ def _web_theme_cached(keyword: str, date: str) -> tuple:
 
 
 def default_theme_search(date: str):
+
     import os
 
     if not os.environ.get("OPENAI_API_KEY"):
         return None
-    return lambda kw: list(_web_theme_cached(kw, date))
+
+    def search(kw):
+
+        try:
+            from ai.ingestion.business_search import search as dart_search
+
+            results = dart_search(kw, date)
+
+            if results:
+                print(
+                    f"[advisor] DART theme search: "
+                    f"{kw}, {len(results)} stocks"
+                )
+
+                return results
+
+        except Exception as e:
+
+            print(
+                f"[advisor] DART search failed: "
+                f"{type(e).__name__}"
+            )
+
+        print(f"[advisor] Web search fallback: {kw}")
+
+        return list(_web_theme_cached(kw, date))
+
+    return search
 
 
 # ---------- 3. 후보와 최적화 ----------
@@ -318,7 +352,16 @@ def web_candidates(spec: dict, table: pd.DataFrame, theme_search) -> tuple[dict,
 
             ours.append(row["name"].iloc[0])
 
-        summary.append({"keyword": kw, "found": ours, "not_listed": outside})
+        summary.append({
+            "keyword": kw,
+            "found": ours,
+            "not_listed": outside,
+            "sources": sorted({
+                h.get("source", "web")
+                for h in hits
+                if isinstance(h, dict)
+            }),
+        })
         if not ours:
             warnings.append(f"웹 검색으로 '{kw}' 관련성과 출처가 확인된 KOSPI 보통주 후보가 없음")
     return found, summary, warnings
@@ -506,7 +549,7 @@ def template_reply(spec: dict, result: dict) -> str:
     top = ", ".join(f"{i['name']} {i['weight']:.0%}" for i in items[:3])
     msg = f"{what}에서 {spec['risk']} 기준으로 {len(items)}개 종목에 나눴어요. 비중이 큰 종목은 {top}입니다."
     if any(i.get("via") == "web" for i in items):
-        msg += " 정해 둔 테마에 없는 건 웹 검색으로 종목을 찾았어요."
+        msg += " 정해 둔 테마에 없는 종목은 사업보고서 또는 웹 검색을 활용해 찾았어요."
     if result.get("budget"):
         b = result["budget"]
         msg += f" 예산 {won(b['budget'])} 중 {won(b['invested'])}을 쓰고 {b['cash']:,}원이 남아요."
