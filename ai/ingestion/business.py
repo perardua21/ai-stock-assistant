@@ -94,7 +94,7 @@ def extract_business(xml_bytes: bytes) -> str:
     root = ET.fromstring(xml_bytes, parser=parser)
 
     if root is None:
-        return 
+        return
 
     for section in root.iter():
         if not isinstance(section.tag, str):
