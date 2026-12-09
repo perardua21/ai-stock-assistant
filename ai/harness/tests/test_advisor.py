@@ -152,7 +152,7 @@ def test_build_with_web_search_theme():
     codes = {i["code"]: i for i in r["items"]}
     assert set(codes) <= {"000080", "000030"} and codes
     assert all(i["via"] == "web" and "에어컨" in i["web_reason"] for i in r["items"])
-    assert r["web"] == [{"keyword": "에어컨", "found": ["아식품", "다전지"], "not_listed": ["코스닥공조"]}]
+    assert r["web"] == [{"keyword": "에어컨", "found": ["아식품", "다전지"], "not_listed": ["코스닥공조"], "sources": ["web"]}]
 
     no_key = adv.build(spec, _market(), theme_search=None)
     assert no_key["items"] == [] and any("OpenAI 키가 없음" in w for w in no_key["warnings"])

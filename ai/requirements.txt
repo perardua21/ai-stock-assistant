@@ -12,3 +12,5 @@ scipy>=1.11
 lightgbm>=4.0
 openai>=1.0
 pytest>=8.0
+
+lxml>=5.0

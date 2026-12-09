@@ -159,7 +159,7 @@ def run(skip_krx=False, skip_llm=False, date=None):
     from ai.common.db import execute, read_sql, upsert_rows
 
     names = {c: n for c, n in load_stock_names().items() if is_common_stock(c)}
-    manual = set(read_sql("SELECT DISTINCT code FROM stock_theme WHERE source = 'manual'")["code"])
+    manual = set(read_sql("SELECT DISTINCT code FROM stock_theme WHERE source IN ('manual', 'dart')")["code"])
 
     if not skip_krx:
         print("KRX 지수 구성종목")
@@ -170,7 +170,7 @@ def run(skip_krx=False, skip_llm=False, date=None):
         print(f"krx 태그 {len(rows)}건")
 
     if not skip_llm:
-        tagged = set(read_sql("SELECT DISTINCT code FROM stock_theme WHERE source IN ('krx', 'manual')")["code"])
+        tagged = set(read_sql("SELECT DISTINCT code FROM stock_theme WHERE source IN ('krx', 'manual', 'dart')")["code"])
         left = {c: n for c, n in names.items() if c not in tagged}
         print(f"OpenAI 분류 대상 {len(left)}종목")
         if left:
