@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../api.js";
 import { dayLabel, manwon, pct } from "../format.js";
 import Chevron from "./Chevron.jsx";
+import ReviewDetail from "./ReviewDetail.jsx";
 
 const EXAMPLES = [
   "1000만원 내에서 에어컨 관련 안전 높게 짜줘",
@@ -71,7 +72,9 @@ function Result({ r, onSelect }) {
               <th>테마</th>
               {budget && <th className="r">주수 · 금액</th>}
               <th>전체 자산 대비 비중</th>
-              <th className="r">급락 확률</th>
+              <th className="r">모델 확률</th>
+                <th className="r">보정 확률</th>
+                <th>검토 상태</th>
               <th />
             </tr>
           </thead>
@@ -98,7 +101,25 @@ function Result({ r, onSelect }) {
                     <span>{pct(i.weight)}</span>
                   </div>
                 </td>
-                <td className="r">{pct(i.crash_probability)}</td>
+                <td className="r">
+                    {pct(i.model_probability ?? i.crash_probability)}
+                  </td>
+                  <td className="r">
+                    {i.agent_probability != null
+                      ? pct(i.agent_probability)
+                      : "-"}
+                  </td>
+                  <td>
+                    <span className={
+                      i.review_status === "reviewed"
+                        ? "review-complete"
+                        : "muted"
+                    }>
+                      {i.review_status === "reviewed"
+                        ? "검토 완료"
+                        : "미검토"}
+                    </span>
+                  </td>
                 <td className="r">
                   <Chevron />
                 </td>
@@ -107,6 +128,44 @@ function Result({ r, onSelect }) {
           </tbody>
         </table>
       )}
+      {r.review_summary && (
+        <div className="review-overview">
+          <h3>Full Agent 분석 결과</h3>
+          <div className="review-metrics">
+            <div>
+              <span>검토 시도</span>
+              <b>{r.review_summary.attempted}개</b>
+            </div>
+            <div>
+              <span>검토 완료</span>
+              <b>{r.review_summary.completed}개</b>
+            </div>
+            <div>
+              <span>기존 분석 재사용</span>
+              <b>{r.review_summary.cached}개</b>
+            </div>
+            <div>
+              <span>최종 추천</span>
+              <b>{r.review_summary.recommended}개</b>
+            </div>
+          </div>
+          {r.review_summary.failed > 0 && (
+            <p className="muted">
+              분석 실패 {r.review_summary.failed}개 종목 제외
+            </p>
+          )}
+        </div>
+      )}
+
+      {r.items.some((i) => i.review) && (
+        <section className="review-reports">
+          <h3>추천 분석 상세 리포트</h3>
+          {r.items.map((item) => (
+            <ReviewDetail key={item.code} item={item} />
+          ))}
+        </section>
+      )}
+
       {r.warnings?.length > 0 && (
         <ul className="warn">
           {r.warnings.map((w, k) => (
@@ -215,7 +274,7 @@ export default function Advisor({ date, target, onSelect }) {
             {m.result && <Result r={m.result} onSelect={onSelect} />}
           </div>
         ))}
-        {busy && <div className="msg bot muted">계산 중...</div>}
+        {busy && <div className="msg bot muted">뉴스·공시 수집 및 Full Agent 분석 중...</div>}
         <div ref={end} />
       </div>
 

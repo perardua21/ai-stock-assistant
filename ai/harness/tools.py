@@ -100,7 +100,7 @@ class Toolbox:
         risk = next((lv for lv in ("상", "중", "하") if lv in levels), None)
         return {"code": code, "name": self.snapshot.names.get(code, ""), "news_risk": risk,
                 "count": {lv: levels.count(lv) for lv in ("상", "중", "하")},
-                "items": [{k: n.get(k) for k in ("title", "source", "published", "risk", "reason", "summary", "cited")}
+                "items": [{k: n.get(k) for k in ("title", "source", "published", "risk", "reason", "summary", "cited", "url")}
                           for n in items]}
 
     def search_disclosures(self, code: str, days: int = 30) -> dict:

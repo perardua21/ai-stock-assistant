@@ -51,10 +51,12 @@ def corp_code_of(stock_code: str, refresh: bool = False) -> str | None:
     return _corp_map.get(stock_code)
 
 
-def fetch_disclosures(code: str, start: str, end: str, max_pages: int = 10) -> list[dict]:
+def fetch_disclosures(code: str, start: str, end: str, max_pages: int = 10, strict: bool = False) -> list[dict]:
     """종목 하나의 [start, end] 공시 목록. start/end는 YYYYMMDD."""
     corp_code = corp_code_of(code)
     if corp_code is None:
+        if strict:
+            raise LookupError("DART corporation code not found")
         return []
     rows, page = [], 1
     while page <= max_pages:
@@ -69,7 +71,9 @@ def fetch_disclosures(code: str, start: str, end: str, max_pages: int = 10) -> l
                 "page_count": 100,
             },
         )
-        if resp.get("status") != "000":  # 013 = 조회 결과 없음
+        if resp.get("status") != "000":
+            if strict and resp.get("status") != "013":
+                raise RuntimeError(f"DART status: {resp.get('status')}")
             break
         for item in resp.get("list", []):
             rows.append({
@@ -83,6 +87,8 @@ def fetch_disclosures(code: str, start: str, end: str, max_pages: int = 10) -> l
         if page >= int(resp.get("total_page", 1)):
             break
         page += 1
+    if strict and page > max_pages:
+        raise RuntimeError("DART pagination incomplete")
     return rows
 
 
