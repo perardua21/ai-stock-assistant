@@ -1001,3 +1001,154 @@ select {
     white-space: nowrap;
   }
 }
+
+
+/* News-aware portfolio review */
+
+.review-overview,
+.review-reports {
+  margin: 20px 0;
+}
+
+.review-overview h3,
+.review-reports h3 {
+  margin: 0 0 12px;
+  font-size: 16px;
+}
+
+.review-detail {
+  margin: 10px 0;
+  border: 1px solid rgba(128, 128, 128, 0.25);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.review-detail > summary {
+  padding: 15px;
+  cursor: pointer;
+  background: rgba(128, 128, 128, 0.04);
+}
+
+.review-detail > summary > span {
+  margin-left: 10px;
+  font-size: 12px;
+}
+
+.review-body {
+  padding: 16px;
+}
+
+.review-complete {
+  color: #22c55e;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.review-metrics {
+  display: grid;
+  grid-template-columns: repeat(
+    auto-fit, minmax(115px, 1fr)
+  );
+  gap: 10px;
+  margin: 12px 0;
+}
+
+.review-metrics > div {
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(128, 128, 128, 0.2);
+}
+
+.review-metrics span {
+  display: block;
+  font-size: 11px;
+  opacity: 0.7;
+  margin-bottom: 6px;
+}
+
+.review-metrics b {
+  font-size: 19px;
+}
+
+.review-up {
+  color: #f87171;
+}
+
+.review-down {
+  color: #22c55e;
+}
+
+.review-section {
+  margin-top: 20px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(128, 128, 128, 0.2);
+}
+
+.review-section h4 {
+  font-size: 14px;
+  margin: 0 0 10px;
+}
+
+.review-section p,
+.review-section li {
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.review-section ul {
+  padding-left: 20px;
+}
+
+.review-source {
+  padding: 12px;
+  margin: 8px 0;
+  border-radius: 8px;
+  border: 1px solid rgba(128, 128, 128, 0.18);
+}
+
+.review-source-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.review-link {
+  color: #60a5fa;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.review-link:hover {
+  text-decoration: underline;
+}
+
+.review-risk {
+  display: inline-block;
+  font-size: 11px;
+  padding: 3px 8px;
+  margin-left: 8px;
+  border-radius: 5px;
+  background: rgba(128, 128, 128, 0.12);
+  white-space: nowrap;
+}
+
+.review-risk.risk-상 {
+  color: #f87171;
+  background: rgba(239, 68, 68, 0.12);
+}
+
+.review-risk.risk-중 {
+  color: #f59e0b;
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.review-risk.risk-하 {
+  color: #22c55e;
+  background: rgba(34, 197, 94, 0.12);
+}
+
+.review-meta {
+  margin-top: 20px;
+  line-height: 1.8;
+}
